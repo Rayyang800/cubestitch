@@ -1,0 +1,122 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CubeStitch · 方塊縫紉台</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="bar">
+  <div class="brand">
+    <span class="spool" aria-hidden="true"></span>
+    <div><b>CubeStitch</b><small>方塊縫紉台 · 沿頂面接縫畫線</small></div>
+  </div>
+  <div class="bar-mid">
+    <div class="pill-switch" id="modeSwitch" role="radiogroup" aria-label="模式">
+      <button data-v="sim">模擬</button><button data-v="real">實機</button>
+    </div>
+    <span class="tag" id="calTag">未校正</span>
+    <span class="tag" id="poseTag">—</span>
+  </div>
+  <button class="ghost" id="drawerBtn" aria-label="設定">⚙ 設定與記憶</button>
+</header>
+
+<main class="layout">
+  <section class="fabric" aria-label="工作台畫面">
+    <div class="hoop" id="hoop">
+      <svg id="overlay" aria-hidden="true"></svg>
+      <div class="empty" id="empty">
+        <div class="needle-big" aria-hidden="true"></div>
+        <p>還沒有照片 — 按右邊的 <b>縫合</b>,或先 <b>看一看</b></p>
+      </div>
+    </div>
+    <div class="layers" id="layers">
+      <label><input type="checkbox" data-l="groups" checked><span>頂面</span></label>
+      <label><input type="checkbox" data-l="seams" checked><span>接縫</span></label>
+      <label><input type="checkbox" data-l="strokes" checked><span>針路</span></label>
+      <label><input type="checkbox" data-l="steps"><span>高低差</span></label>
+      <label><input type="checkbox" data-l="needle" checked><span>筆尖</span></label>
+      <label><input type="checkbox" id="zoomChk" checked><span>放大到紙</span></label>
+      <span class="hint" id="hoverInfo"></span>
+    </div>
+    <div class="tape" id="log" aria-live="polite"></div>
+  </section>
+
+  <aside class="side">
+    <div class="sew-card">
+      <button class="sew" id="sewBtn" aria-label="一鍵縫合">
+        <span class="ring"></span><span class="lbl">縫合</span><span class="sub">拍照 → 找縫 → 畫 → 檢查</span>
+      </button>
+      <ol class="thread" id="stages"></ol>
+      <div class="prog" id="prog"></div>
+    </div>
+
+    <div class="card">
+      <h3>描繪方式</h3>
+      <div class="toggle" id="motionToggle" role="radiogroup">
+        <button data-v="continuous"><b>一氣呵成</b><small>控制器連續 (RL MovL+PASS)</small></button>
+        <button data-v="stepwise"><b>一針一線</b><small>逐點 MovL,最穩</small></button>
+      </div>
+      <p class="note">連續模式不能用時,會自動改成逐點並在紀錄說明。</p>
+      <h3>下筆高度</h3>
+      <div class="seg" id="touchSeg" role="radiogroup">
+        <button data-v="auto">相信深度</button><button data-v="first">第一條確認</button><button data-v="each">每條確認</button>
+      </div>
+    </div>
+
+    <div class="card tools">
+      <button id="scanBtn">👁 看一看<small>只拍照規劃</small></button>
+      <button id="drawBtn">🧵 照計畫畫<small>用上次的規劃</small></button>
+      <button id="calBtn">✕ 叉叉校正<small>任何顏色的筆</small></button>
+      <button id="checkBtn">🔍 檢查筆跡<small>再拍一次比對</small></button>
+    </div>
+
+    <div class="card" id="simCard">
+      <h3>模擬場景</h3>
+      <div class="chips" id="scenes"></div>
+      <div class="row"><label>亂數 <input type="number" id="seed" value="0" min="0" max="9999"></label>
+        <button class="ghost small" id="sceneBtn">重新擺放</button></div>
+    </div>
+
+    <div class="card stats" id="stats"></div>
+  </aside>
+</main>
+
+<button class="stop" id="stopBtn">■ 停 · 抬筆回家</button>
+
+<div class="modal" id="touchModal" hidden>
+  <div class="dial">
+    <h2 id="touchTitle">把筆降到剛好碰到</h2>
+    <div class="gauge">
+      <div class="scale" id="gaugeScale"><div class="pen" id="gaugePen"></div><div class="surf"></div></div>
+      <div class="readout">
+        <div>距離預測 <b id="tDz">0.00</b> mm</div>
+        <div class="simgap" id="tGap"></div>
+      </div>
+    </div>
+    <div class="nudges">
+      <button data-dz="1">▲ 1</button><button data-dz="0.2">▲ 0.2</button>
+      <button data-dz="-0.2">▼ 0.2</button><button data-dz="-1">▼ 1</button>
+    </div>
+    <div class="row end">
+      <button class="ghost" id="tSkip">跳過這條</button>
+      <button class="primary" id="tOk">剛好碰到 ✓</button>
+    </div>
+    <p class="note">鍵盤:↑ / ↓ 0.2 mm,Shift+↑ / ↓ 1 mm,Enter 確定,Esc 停止</p>
+  </div>
+</div>
+
+<aside class="drawer" id="drawer" hidden>
+  <div class="drawer-head"><h2>設定與記憶</h2><button class="ghost" id="drawerClose">✕</button></div>
+  <div id="settingsForm"></div>
+  <h3>記憶</h3>
+  <div id="memory"></div>
+  <div class="row"><button class="ghost small" id="forgetFb">忘記回饋修正</button>
+    <button class="ghost small danger" id="forgetCal">忘記校正</button></div>
+</aside>
+
+<div class="toast" id="toast" hidden></div>
+<script src="app.js"></script>
+</body>
+</html>

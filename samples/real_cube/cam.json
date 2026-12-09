@@ -1,0 +1,22 @@
+{
+ "K": {
+  "width": 1280,
+  "height": 720,
+  "fx": 911.4920654296875,
+  "fy": 911.7120971679688,
+  "ppx": 638.875,
+  "ppy": 364.4305725097656,
+  "model": "distortion.inverse_brown_conrady",
+  "coeffs": [
+   0.0,
+   0.0,
+   0.0,
+   0.0,
+   0.0
+  ]
+ },
+ "depth_scale_m": 0.0001,
+ "meta": {
+  "source": "Delta_Arm runs/20261111-105830_web_snapshot_cube_check (實機 D435i)"
+ }
+}

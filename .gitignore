@@ -1,0 +1,11 @@
+__pycache__/
+*.pyc
+.pytest_cache/
+data/*
+!data/.keep
+*.log
+.vscode/
+.idea/
+.claude/settings.local.json
+.venv/
+.claude/

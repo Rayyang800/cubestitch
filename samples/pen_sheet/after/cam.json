@@ -1,0 +1,22 @@
+{
+ "K": {
+  "width": 1280,
+  "height": 720,
+  "fx": 909.7814331054688,
+  "fy": 909.7970581054688,
+  "ppx": 638.009033203125,
+  "ppy": 370.181396484375,
+  "model": "distortion.inverse_brown_conrady",
+  "coeffs": [
+   0.0,
+   0.0,
+   0.0,
+   0.0,
+   0.0
+  ]
+ },
+ "depth_scale_m": 0.0001,
+ "meta": {
+  "source": "Delta_Arm runs/20261118-142031_pen_sheet/home_after (實機)"
+ }
+}

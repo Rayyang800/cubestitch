@@ -1,0 +1,153 @@
+# -*- coding: utf-8 -*-
+"""
+執行計畫:抬筆移動、下筆、描繪、抬筆。
+
+描繪方式 (網頁開關):
+  continuous  控制器連續:直線 = 一個 MovL;折線 = RL 程式 MovL + PASS (中間不停)。
+              RL 不能用 (SmoothUnavailable) -> 自動改成逐點並在紀錄說明;本次工作其餘筆畫也用逐點。
+  stepwise    逐點:每 step_mm 一個 MovL (斷斷續續,但最可靠)。
+下筆確認 (網頁開關):
+  auto   完全相信深度量到的高度
+  first  第一條先停在上方,網頁按鈕微調到剛好碰到,之後各條套用同樣修正
+  each   每條都確認
+任何時候按停止:目前動作停下 -> 抬筆 -> 回 home。
+"""
+import numpy as np
+
+from .hw.arm import Stopped
+from .hw.smooth import SmoothUnavailable, SmoothFailed, SmoothStuck
+from .planner import densify
+
+
+class Aborted(Exception):
+    pass
+
+
+def lift_home(ctx, z_safe=None):
+    """不管發生什麼都要能做:先垂直抬到安全高度,再回 home。不看停止旗標。"""
+    arm, home = ctx.arm, ctx.settings["home"]
+    p = arm.pose()
+    z = max(p[2], z_safe if z_safe is not None else home[2])
+    z = min(z, home[2])
+    if z - p[2] > 0.5:
+        arm.move(p[:2] + [z] + p[3:], speed=ctx.settings["speed_travel"], linear=True)
+    if max(abs(a - b) for a, b in zip(arm.pose()[:3], home[:3])) > 1.0:
+        arm.move(home, speed=ctx.settings["speed_travel"], linear=False)
+
+
+def _with_z(p, z):
+    return [p[0], p[1], z] + list(p[3:])
+
+
+def touch(ctx, pose_contact, title, allow_skip=True):
+    """手臂停在 pose_contact 上方 approach_mm,讓使用者用按鈕微調到剛好碰到。
+    回傳修正量 dz (= 實際接觸 z − 預測接觸 z),或 None = 跳過。"""
+    s = ctx.settings
+    arm = ctx.arm
+    z_pred = pose_contact[2]
+    z = z_pred + s["approach_mm"]
+    arm.move(_with_z(pose_contact, z), speed=s["speed_draw"], linear=True, poll=ctx.stopped)
+    while True:
+        info = {"title": title, "z": round(z, 2), "z_pred": round(z_pred, 2), "dz": round(z - z_pred, 2),
+                "skip": allow_skip}
+        if ctx.world is not None:
+            info["sim_gap"] = round(ctx.world.gap(arm.pose()), 2)
+        ans = ctx.ask("touch", info, keep=True)
+        a = ans.get("action")
+        if a == "nudge":
+            dz = float(np.clip(float(ans.get("dz", 0)), -3, 3))
+            z_new = z + dz
+            if z_new < z_pred - 8:
+                ctx.log("不能再往下:已經比預測低 8 mm (請確認筆有沒有夾好)", "warn")
+                continue
+            arm.move(_with_z(pose_contact, z_new), speed=min(5, s["speed_draw"]), linear=True, poll=ctx.stopped)
+            z = z_new
+        elif a == "ok":
+            ctx.close_prompt()
+            return z - z_pred
+        elif a == "skip" and allow_skip:
+            ctx.close_prompt()
+            return None
+        elif a == "abort":
+            ctx.close_prompt()
+            raise Aborted("使用者中止")
+
+
+def run_plan(ctx, plan, on_stroke=None):
+    """回傳 {"done": [...], "skipped": [...], "failed": [...], "mode_used": ..., "z_fix": ...}。"""
+    s, arm = ctx.settings, ctx.arm
+    mode = s["motion"]
+    z_safe = plan["z_safe"]
+    press = plan["press_mm"]
+    rep = {"done": [], "skipped": [], "failed": [], "mode_used": mode, "z_fix": 0.0, "touched": []}
+    z_fix, fixed = 0.0, False
+    if not plan["strokes"]:
+        return rep
+    try:
+        lift_home(ctx)
+        for k, st in enumerate(plan["strokes"]):
+            if ctx.stopped():
+                raise Stopped("使用者停止")
+            ctx.progress(k, len(plan["strokes"]), f"第 {k + 1}/{len(plan['strokes'])} 條 ({st['length_mm']:.0f} mm)")
+            pts = [list(p) for p in st["robot"]]
+            above = _with_z(pts[0], z_safe)
+            arm.move(above, speed=s["speed_travel"], linear=False, poll=ctx.stopped)
+            # ---- 下筆高度 ----
+            need = s["touch"] == "each" or (s["touch"] == "first" and not fixed)
+            if need:
+                contact = _with_z(pts[0], pts[0][2] + press + z_fix)
+                dz = touch(ctx, contact, f"第 {k + 1} 條起點:把筆降到剛好碰到頂面")
+                if dz is None:
+                    rep["skipped"].append(st["id"])
+                    arm.move(above, speed=s["speed_travel"], linear=True)
+                    continue
+                z_fix += dz
+                fixed = True
+                rep["touched"].append({"stroke": st["id"], "dz": round(z_fix, 3)})
+                ctx.log(f"下筆修正 {z_fix:+.2f} mm (之後的筆畫都套用)" if s["touch"] == "first" else
+                        f"下筆修正 {z_fix:+.2f} mm")
+            pts = [_with_z(p, p[2] + z_fix) for p in pts]
+            arm.move(_with_z(pts[0], pts[0][2] + s["approach_mm"]), speed=s["speed_travel"], linear=True, poll=ctx.stopped)
+            arm.move(pts[0], speed=s["speed_draw"], linear=True, poll=ctx.stopped)
+            # ---- 描繪 ----
+            try:
+                if mode == "continuous":
+                    if len(pts) == 2:
+                        arm.move(pts[1], speed=s["speed_draw"], linear=True, poll=ctx.stopped)
+                    else:
+                        try:
+                            ctx.smooth().run(pts[1:], s["speed_continuous"], poll=ctx.stopped)
+                        except SmoothUnavailable as e:
+                            ctx.log(f"連續模式不能用 ({e}) -> 這次改用逐點", "warn")
+                            mode = rep["mode_used"] = "stepwise"
+                            for q in densify(pts, s["step_mm"])[1:]:
+                                arm.move(q, speed=s["speed_draw"], linear=True, poll=ctx.stopped)
+                else:
+                    for q in densify(pts, s["step_mm"])[1:]:
+                        arm.move(q, speed=s["speed_draw"], linear=True, poll=ctx.stopped)
+            except SmoothFailed as e:
+                ctx.log(f"第 {k + 1} 條連續路徑中途失敗:{e} (已停妥),其餘改用逐點", "warn")
+                rep["failed"].append(st["id"])
+                mode = rep["mode_used"] = "stepwise"
+                arm.move(_with_z(arm.pose(), z_safe), speed=s["speed_travel"], linear=True)
+                continue
+            arm.move(_with_z(pts[-1], z_safe), speed=s["speed_travel"], linear=True, poll=ctx.stopped)
+            rep["done"].append(st["id"])
+            if on_stroke:
+                on_stroke(st)
+    except SmoothStuck as e:
+        ctx.log(f"連續路徑狀態不明:{e}。不再送任何動作,請現場確認 (必要時按實體急停)", "error")
+        raise
+    except (Stopped, Aborted):
+        ctx.log("已停止:抬筆回 home", "warn")
+        lift_home(ctx, z_safe)
+        raise
+    except Exception:
+        try:
+            lift_home(ctx, z_safe)
+        except Exception as e2:      # noqa: BLE001
+            ctx.log(f"抬筆回 home 也失敗:{e2}", "error")
+        raise
+    lift_home(ctx, z_safe)
+    rep["z_fix"] = round(z_fix, 3)
+    return rep

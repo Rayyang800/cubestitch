@@ -1,0 +1,306 @@
+// CubeStitch 網頁 (無框架)。事件流:/api/events (SSE)
+"use strict";
+const $ = (s) => document.querySelector(s);
+const $$ = (s) => Array.from(document.querySelectorAll(s));
+const SVGNS = "http://www.w3.org/2000/svg";
+
+const STAGE_NAMES = { photo: "拍照", seams: "找縫", plan: "規劃", draw: "描繪", check: "檢查", touch: "對高度", measure: "量記號", home: "回家" };
+const PRESETS = { photo_l: "照片 L 形", row3: "一排三個", tower: "疊高塔", grid2x2: "2×2", rotated: "斜放", steps: "高低差", random: "隨機" };
+const FIELDS = [
+  ["speed_travel", "空中移動速度 %", "number"], ["speed_draw", "描繪速度 %", "number"],
+  ["speed_continuous", "連續模式速度 % (≤15)", "number"], ["step_mm", "逐點間距 mm", "number"],
+  ["press_mm", "下筆再壓 mm", "number"], ["approach_mm", "下筆前停在上方 mm", "number"],
+  ["clear_mm", "空中高度 = 最高面 + mm", "number"], ["end_trim_mm", "外緣端點內縮 mm", "number"],
+  ["wall_clear_mm", "離高牆至少 mm (筆身)", "number"], ["draw_steps", "高低差邊也畫 (畫在低面)", "checkbox"],
+  ["use_feedback", "套用筆跡回饋修正", "checkbox"], ["calib_shape", "校正記號", "select:x=叉叉 X,plus=十字 +"],
+  ["calib_reuse_height", "校正沿用記憶的紙面高度 (背高度)", "checkbox"], ["calib_press_mm", "校正下筆再壓 mm", "number"],
+  ["robot_ip", "手臂 IP", "text"], ["sim_time_scale", "模擬時間倍率 (1 = 真實)", "number"],
+];
+
+let S = null;            // 最新狀態
+let imgVer = 0;
+let busy = false;
+let prompt = null;
+let doneStrokes = new Set();
+let pose = null;
+
+// ------------------------------------------------------------------ API
+async function api(path, body) {
+  const r = await fetch(path, { method: body === undefined ? "GET" : "POST", headers: { "Content-Type": "application/json" },
+    body: body === undefined ? undefined : JSON.stringify(body) });
+  const j = await r.json();
+  if (!j.ok && j.error) toast(j.error, true);
+  return j;
+}
+function toast(msg, err) {
+  const t = $("#toast");
+  t.textContent = msg; t.className = "toast" + (err ? " error" : ""); t.hidden = false;
+  clearTimeout(toast._t); toast._t = setTimeout(() => (t.hidden = true), 3500);
+}
+const run = (job) => { doneStrokes.clear(); return api("/api/run", { job }); };
+
+// ------------------------------------------------------------------ 事件流
+function connect() {
+  const es = new EventSource("/api/events");
+  es.onmessage = (ev) => {
+    const m = JSON.parse(ev.data);
+    const d = m.data;
+    switch (m.type) {
+      case "state": S = d; renderAll(); break;
+      case "log": addLog(d); break;
+      case "job": if (S) S.job = d; renderJob(); break;
+      case "job_end": if (S) S.job = null; renderJob(); toast(d.ok ? `完成 (${d.dt} s)` : "結束 (看紀錄)", !d.ok); break;
+      case "prompt": prompt = d; renderPrompt(); break;
+      case "pose": case "arm": if (d && (d.pose || d.robot)) { pose = d.pose || d; renderNeedle(); } break;
+      case "image": imgVer++; loadPhoto(); break;
+      case "result": if (S) { S.result = d.result; S.view = d.view; } renderOverlay(); renderStats(); break;
+      case "stroke_done": doneStrokes.add(d.id); renderOverlay(); break;
+    }
+  };
+  es.onerror = () => { $("#poseTag").textContent = "連線中斷,重試…"; };
+}
+
+// ------------------------------------------------------------------ 畫面
+function renderAll() {
+  if (!S) return;
+  const st = S.settings;
+  $$("#modeSwitch button").forEach((b) => b.classList.toggle("on", b.dataset.v === st.mode));
+  $$("#motionToggle button").forEach((b) => b.classList.toggle("on", b.dataset.v === st.motion));
+  $$("#touchSeg button").forEach((b) => b.classList.toggle("on", b.dataset.v === st.touch));
+  $("#simCard").style.display = S.sim ? "" : "none";
+  $("#scenes").innerHTML = "";
+  for (const [k, v] of Object.entries(PRESETS)) {
+    const b = document.createElement("button");
+    b.textContent = v; b.className = k === st.sim_scene ? "on" : "";
+    b.onclick = () => api("/api/scene", { preset: k, seed: +$("#seed").value });
+    $("#scenes").appendChild(b);
+  }
+  $("#seed").value = st.sim_seed;
+  const cal = S.calibration;
+  const ct = $("#calTag");
+  if (S.calibrated) { ct.textContent = `已校正 · rms ${cal.rms_mm} mm`; ct.className = "tag ok"; }
+  else { ct.textContent = "未校正 (用匯入的換算)"; ct.className = "tag warn"; }
+  $("#log").innerHTML = ""; (S.logs || []).forEach(addLog);
+  prompt = S.prompt; renderPrompt();
+  pose = S.pose;
+  renderJob(); renderOverlay(); renderStats(); renderSettings(); renderMemory();
+  if ((S.images || []).includes("photo")) loadPhoto();
+}
+
+function addLog(r) {
+  const el = document.createElement("div");
+  el.className = r.level;
+  el.innerHTML = `<span class="t">${r.t}</span>`;
+  el.appendChild(document.createTextNode(r.msg));
+  const box = $("#log");
+  box.appendChild(el);
+  while (box.children.length > 200) box.removeChild(box.firstChild);
+  box.scrollTop = box.scrollHeight;
+}
+
+function renderJob() {
+  const j = S && S.job;
+  busy = !!j;
+  $("#sewBtn").classList.toggle("busy", busy);
+  ["#sewBtn", "#scanBtn", "#drawBtn", "#calBtn", "#checkBtn"].forEach((s) => ($(s).disabled = busy));
+  $$("#modeSwitch button, #scenes button, #sceneBtn").forEach((b) => (b.disabled = busy));
+  const stages = j ? j.stages : ["photo", "seams", "plan", "draw", "check"];
+  $("#stages").innerHTML = stages.map((s) => {
+    const cls = j && j.stage === s ? "now" : j && j.done.includes(s) ? "done" : "";
+    return `<li class="${cls}"><i></i>${STAGE_NAMES[s] || s}</li>`;
+  }).join("");
+  $("#prog").textContent = j && j.progress ? j.progress.text : j ? `進行中:${j.name}` : "";
+}
+
+const photo = { url: null, W: 1280, H: 720 };
+function loadPhoto() {
+  const im = new Image();
+  const url = `/api/img/photo.jpg?v=${imgVer}-${Date.now()}`;
+  im.onload = () => {
+    photo.url = url; photo.W = im.naturalWidth; photo.H = im.naturalHeight;
+    $("#empty").style.display = "none"; renderOverlay();
+  };
+  im.src = url;
+}
+
+function layerOn(n) { const c = $(`#layers input[data-l="${n}"]`); return !c || c.checked; }
+
+function el(tag, attrs, parent) {
+  const e = document.createElementNS(SVGNS, tag);
+  for (const [k, v] of Object.entries(attrs || {})) e.setAttribute(k, v);
+  if (parent) parent.appendChild(e);
+  return e;
+}
+const pts = (a) => a.map((p) => p.join(",")).join(" ");
+
+function renderOverlay() {
+  const svg = $("#overlay");
+  svg.innerHTML = "";
+  const W = photo.W, H = photo.H;
+  const v = S && S.view;
+  const k0 = v && v.size ? W / v.size[0] : 1;
+  const c = v && v.crop && $("#zoomChk").checked ? v.crop.map((x) => x * k0) : [0, 0, W, H];
+  svg.setAttribute("viewBox", c.join(" "));
+  svg.setAttribute("preserveAspectRatio", "xMidYMid meet");
+  if (photo.url) el("image", { href: photo.url, x: 0, y: 0, width: W, height: H }, svg);
+  if (v && v.size) {
+    const k = k0;
+    const sc = (a) => a.map((p) => [p[0] * k, p[1] * k]);
+    const g = el("g", {}, svg);
+    if (layerOn("groups")) for (const gr of v.groups) {
+      for (const o of gr.outline) el("polygon", { points: pts(sc(o)), class: "g-outline" }, g);
+      if (gr.outline.length) {
+        const c = sc(gr.outline[0]).reduce((a, p) => [a[0] + p[0], a[1] + p[1]], [0, 0]).map((x) => x / gr.outline[0].length);
+        el("text", { x: c[0], y: c[1] - 26, class: "g-label", "text-anchor": "middle" }, g).textContent = `${gr.level} mm`;
+      }
+    }
+    if (layerOn("steps")) for (const s of v.steps) el("polyline", { points: pts(sc(s.px)), class: "step" }, g);
+    if (layerOn("seams")) for (const s of v.seams) {
+      const l = el("polyline", { points: pts(sc(s.px)), class: "seam" }, g);
+      l.addEventListener("mouseenter", () => ($("#hoverInfo").textContent = `接縫 #${s.id}:${s.len} mm,高 ${s.h} mm,分數 ${s.score}`));
+      l.addEventListener("mouseleave", () => ($("#hoverInfo").textContent = ""));
+    }
+    if (layerOn("strokes") && v.strokes.length) {
+      let prev = null;
+      v.strokes.forEach((s, i) => {
+        const p = sc(s.px);
+        if (prev) el("line", { x1: prev[0], y1: prev[1], x2: p[0][0], y2: p[0][1], class: "travel" }, g);
+        const done = doneStrokes.has(s.id);
+        el("polyline", { points: pts(p), class: "stroke-path" + (done ? " done" : "") }, g);
+        el("circle", { cx: p[0][0], cy: p[0][1], r: 9, class: "stroke-dot" + (done ? " done" : "") }, g);
+        el("text", { x: p[0][0], y: p[0][1], class: "stroke-num" }, g).textContent = i + 1;
+        prev = p[p.length - 1];
+      });
+    }
+  }
+  el("g", { id: "needle" }, svg);
+  renderNeedle();
+}
+
+function renderNeedle() {
+  const g = document.getElementById("needle");
+  const t = $("#poseTag");
+  if (pose && pose.robot) t.textContent = `筆尖 x ${pose.robot[0].toFixed(1)} y ${pose.robot[1].toFixed(1)} z ${pose.robot[2].toFixed(1)}` + (pose.h !== undefined ? ` · 離紙 ${pose.h} mm` : "");
+  if (!g) return;
+  g.innerHTML = "";
+  if (!layerOn("needle") || !pose || !pose.px || !S || !S.view || !S.view.size) return;
+  const k = photo.W / S.view.size[0];
+  const [x, y] = [pose.px[0] * k, pose.px[1] * k];
+  const [x0, y0] = [pose.px0[0] * k, pose.px0[1] * k];
+  el("ellipse", { cx: x0, cy: y0, rx: 7, ry: 3.5, class: "needle-shadow" }, g);
+  el("line", { x1: x0, y1: y0, x2: x, y2: y, class: "needle-line" }, g);
+  el("circle", { cx: x, cy: y, r: 7, class: "needle-tip" + (pose.h < 80 && busy ? " down" : "") }, g);
+}
+
+function renderStats() {
+  const r = S && S.result;
+  const box = $("#stats");
+  if (!r || !r.plan) { box.innerHTML = "<h3>本次</h3>還沒有規劃"; return; }
+  const p = r.plan, d = r.detect;
+  let h = `<h3>本次</h3>頂面平台 <b>${d.groups.length}</b> · 接縫 <b>${d.seams.length}</b> · 高低差 <b>${d.steps.length}</b><br>` +
+    `筆畫 <b>${p.strokes.length}</b> · 描繪 <b>${p.draw_mm}</b> mm · 空中 <b>${p.travel_mm}</b> mm`;
+  if (p.wall_cut_mm) h += `<br>靠近高牆略過 <b>${p.wall_cut_mm}</b> mm`;
+  if (r.report) h += `<br>畫完 <b>${r.report.done.length}</b> 條 (${r.report.mode_used === "continuous" ? "連續" : "逐點"})` +
+    (r.report.z_fix ? ` · 下筆修正 <b>${r.report.z_fix > 0 ? "+" : ""}${r.report.z_fix}</b> mm` : "");
+  if (r.check) h += `<br>筆跡覆蓋 <b>${Math.round(r.check.coverage * 100)}%</b>` +
+    (r.check.offset_paper ? ` · 偏移 <b>${r.check.offset_paper.map((v) => v.toFixed(2)).join(", ")}</b> mm` : "");
+  box.innerHTML = h;
+}
+
+function renderSettings() {
+  const st = S.settings;
+  const f = $("#settingsForm");
+  if (f.contains(document.activeElement)) return;
+  f.innerHTML = "";
+  for (const [k, label, type] of FIELDS) {
+    const row = document.createElement("label");
+    row.className = "field";
+    row.innerHTML = `<span>${label}</span>`;
+    let inp;
+    if (type.startsWith("select:")) {
+      inp = document.createElement("select");
+      for (const o of type.slice(7).split(",")) { const [v, t] = o.split("="); const op = new Option(t, v); inp.add(op); }
+      inp.value = st[k];
+    } else {
+      inp = document.createElement("input");
+      inp.type = type;
+      if (type === "checkbox") inp.checked = !!st[k]; else inp.value = st[k];
+      if (type === "number") inp.step = "any";
+    }
+    inp.onchange = () => {
+      const val = type === "checkbox" ? inp.checked : type === "number" ? +inp.value : inp.value;
+      api("/api/settings", { [k]: val });
+    };
+    row.appendChild(inp);
+    f.appendChild(row);
+  }
+}
+
+function renderMemory() {
+  const c = S.calibration, fb = S.feedback;
+  let h = S.calibrated
+    ? `校正:${c.source},${c.n} 點,rms <b>${c.rms_mm}</b> mm,LOO 最大 ${c.loo_max_mm} mm<br>紙面接觸高度 z = <b>${(+c.z_touch).toFixed(2)}</b> mm · ${c.created || ""}`
+    : `尚未叉叉校正:使用 ${c.source}`;
+  if (fb.height_bias.length) h += `<br>下筆高度修正 (最近):${fb.height_bias.map((r) => (r.dz > 0 ? "+" : "") + r.dz).join(", ")} mm`;
+  if (fb.xy_offset.length) h += `<br>xy 修正 (最近):${fb.xy_offset.map((r) => "[" + r.d.map((v) => v.toFixed(2)).join(", ") + "]").join(" ")} mm`;
+  $("#memory").innerHTML = h;
+}
+
+function renderPrompt() {
+  const m = $("#touchModal");
+  if (!prompt || prompt.kind !== "touch") { m.hidden = true; return; }
+  const i = prompt.info;
+  m.hidden = false;
+  $("#touchTitle").textContent = i.title;
+  $("#tDz").textContent = (i.dz > 0 ? "+" : "") + i.dz.toFixed(2);
+  $("#tSkip").style.display = i.skip ? "" : "none";
+  const gap = i.sim_gap;
+  $("#tGap").textContent = gap === undefined ? "看著筆尖,剛好碰到就按確定" : `模擬:筆尖離表面 ${gap.toFixed(2)} mm` + (gap <= 0.15 ? " (碰到了)" : "");
+  const shown = gap === undefined ? i.dz : gap;
+  $("#gaugePen").style.bottom = `${40 + Math.max(-6, Math.min(30, shown)) * 2.5}px`;
+}
+
+async function answer(action, dz) {
+  if (!prompt) return;
+  await api("/api/answer", { id: prompt.id, action, dz });
+}
+
+// ------------------------------------------------------------------ 操作
+function bind() {
+  $("#sewBtn").onclick = () => run("stitch");
+  $("#scanBtn").onclick = () => run("scan");
+  $("#drawBtn").onclick = () => run("draw");
+  $("#calBtn").onclick = () => {
+    if (confirm("叉叉校正:手臂會在紙上 (避開方塊) 畫 3×3 個記號。筆夾好了嗎?")) run("calibrate");
+  };
+  $("#checkBtn").onclick = () => run("check");
+  $("#stopBtn").onclick = async () => { await api("/api/stop", {}); setTimeout(() => { if (!busy) run("home"); }, 400); };
+  $$("#modeSwitch button").forEach((b) => (b.onclick = () => {
+    if (b.dataset.v === "real" && !confirm("切到實機:會連線 Modbus 手臂與 RealSense。確定?")) return;
+    api("/api/settings", { mode: b.dataset.v });
+  }));
+  $$("#motionToggle button").forEach((b) => (b.onclick = () => api("/api/settings", { motion: b.dataset.v })));
+  $$("#touchSeg button").forEach((b) => (b.onclick = () => api("/api/settings", { touch: b.dataset.v })));
+  $("#sceneBtn").onclick = () => api("/api/scene", { seed: +$("#seed").value });
+  $$("#layers input").forEach((c) => (c.onchange = renderOverlay));
+  $$(".nudges button").forEach((b) => (b.onclick = () => answer("nudge", +b.dataset.dz)));
+  $("#tOk").onclick = () => answer("ok");
+  $("#tSkip").onclick = () => answer("skip");
+  $("#drawerBtn").onclick = () => ($("#drawer").hidden = false);
+  $("#drawerClose").onclick = () => ($("#drawer").hidden = true);
+  $("#forgetFb").onclick = () => api("/api/forget", { what: "feedback" });
+  $("#forgetCal").onclick = () => { if (confirm("忘記叉叉校正,回到匯入的換算?")) api("/api/forget", { what: "calibration" }); };
+  window.addEventListener("resize", renderOverlay);
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") { $("#stopBtn").click(); return; }
+    if (!prompt) return;
+    const big = e.shiftKey ? 1 : 0.2;
+    if (e.key === "ArrowUp") { answer("nudge", big); e.preventDefault(); }
+    if (e.key === "ArrowDown") { answer("nudge", -big); e.preventDefault(); }
+    if (e.key === "Enter") { answer("ok"); e.preventDefault(); }
+  });
+}
+
+bind();
+api("/api/state").then((s) => { if (s && s.settings) { S = s; renderAll(); } });
+connect();

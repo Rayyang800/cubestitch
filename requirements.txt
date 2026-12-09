@@ -1,0 +1,6 @@
+# Python 3.9 ~ 3.11 (pyrealsense2 在 Windows 只有到 3.11 的輪子)
+numpy>=1.24,<2.3
+opencv-contrib-python==4.10.0.84   # 含 aruco (AprilTag 36h11)
+pymodbus==3.6.9                     # 3.7 以後讀寫的參數名稱改了,先鎖版本
+pyrealsense2>=2.54 ; platform_machine != "arm64"   # 只有實機需要;模擬不用
+pytest>=7
