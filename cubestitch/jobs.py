@@ -54,6 +54,7 @@ class App:
         self.before = None           # 最近一次規劃時的照片 (畫完比對用)
         self.run_dir = None
         self._last_pose_t = 0.0
+        self.z_fix_live = 0.0
         self.reset_hardware()
 
     # ------------------------------------------------------------ 事件
@@ -128,6 +129,12 @@ class App:
         self.world.sample(xyz)
 
     def _arm_event(self, t, **kw):
+        if t == "tcp_trace" and kw.get("pose"):
+            now = time.monotonic()
+            if now - self._last_pose_t >= 0.06:
+                self._last_pose_t = now
+                self.publish("pose", self._pose_view(kw["pose"]))
+            return                       # 軌跡點太多,不寫檔
         if t in ("move_done", "move_stopped", "move_error", "cmd_stop", "smooth_start", "smooth_end"):
             self.publish("arm", {"event": t, **{k: v for k, v in kw.items() if k != "pose"},
                                  "pose": self._pose_view(kw.get("pose"))})
@@ -148,9 +155,29 @@ class App:
             h = float(np.clip(p[2] - mp.z_touch, 0, 0.8 * self.pf.cam_h))
             uv = self.pf.paper_to_pix([xy], h)[0]
             uv0 = self.pf.paper_to_pix([xy], 0.0)[0]
+            out["down"] = self._pen_down(p)
             out.update({"paper": [round(float(v), 1) for v in xy], "h": round(h, 1),
                         "px": [round(float(v), 1) for v in uv], "px0": [round(float(v), 1) for v in uv0]})
         return out
+
+    def _pen_down(self, p):
+        """筆尖有沒有碰到表面 (給網頁畫同步筆跡):靠近某條筆畫且高度到了那條的接觸高度。
+        校正時 (沒有筆畫) 用紙面高度。"""
+        pl = (self.result or {}).get("plan")
+        z = float(p[2])
+        if self.job and self.job.get("name") == "calibrate" or not pl:
+            cal = config.memory().get("calibration") or config.default_calibration()
+            return z <= float(cal["z_touch"]) + 0.8
+        best = None
+        for st in pl["strokes"]:
+            R = np.asarray(st["robot"], float)
+            for a, b in zip(R, R[1:]):
+                d = b[:2] - a[:2]
+                tt = float(np.clip((np.asarray(p[:2]) - a[:2]) @ d / max(1e-9, d @ d), 0, 1))
+                dist = float(np.linalg.norm(a[:2] + tt * d - p[:2]))
+                if best is None or dist < best[0]:
+                    best = (dist, st["z_contact"])
+        return bool(best and best[0] < 4.0 and z <= best[1] + self.z_fix_live + 0.8)
 
     def pose_tick(self):
         """網頁定時輪詢用 (模擬時手臂動得快,用事件流送 10 Hz)。"""
@@ -196,6 +223,7 @@ class App:
             if name == "draw" and not self.result.get("plan"):
                 raise RuntimeError("還沒有規劃:先按「看一看」或直接「縫合」")
             self.stop_ev.clear()
+            self.z_fix_live = 0.0
             self.job = {"name": name, "stage": None, "stages": STAGES[name], "done": [], "progress": None,
                         "t0": time.time()}
             self.prompt = None
@@ -302,14 +330,17 @@ class App:
         sk = [{"id": st["id"], "px": [px([p], h)[0] for p, h in zip(st["paper"], st["h"])], "len": st["length_mm"],
                "kind": st["kind"]} for st in pl["strokes"]]
         tags = [np.asarray(v).round(1).tolist() for v in pf.tag_corner_pixels().values()]
-        box = pf.drawable_box(margin=-40.0)                 # 紙外再多一點
-        corners = pf.paper_to_pix([[box[0], box[1]], [box[2], box[1]], [box[2], box[3]], [box[0], box[3]]])
-        x0, y0 = np.maximum(corners.min(0), 0)
-        x1, y1 = np.minimum(corners.max(0), [det["H"].shape[1], det["H"].shape[0]])
-        crop = [round(float(x0), 1), round(float(y0), 1), round(float(x1 - x0), 1), round(float(y1 - y0), 1)]
-        self.crop = crop
+        crop = _crop(pf, det["H"].shape)
         return {"groups": g, "seams": se, "steps": stp, "strokes": sk, "tags": tags, "crop": crop,
                 "size": [int(det["H"].shape[1]), int(det["H"].shape[0])]}
+
+    def set_paper_view(self, pf, shape):
+        """只有紙 (校正時):網頁需要紙座標系才能畫筆尖與同步筆跡。"""
+        self.pf = pf
+        self.view = {"groups": [], "seams": [], "steps": [], "strokes": [], "crop": _crop(pf, shape),
+                     "tags": [np.asarray(v).round(1).tolist() for v in pf.tag_corner_pixels().values()],
+                     "size": [int(shape[1]), int(shape[0])]}
+        self.publish("view", self.view)
 
     def _draw(self, ctx, pl):
         ctx.stage("draw")
@@ -395,13 +426,7 @@ class Ctx:
         self._pid = 0
 
     def stopped(self):
-        if self.app.stop_ev.is_set():
-            return True
-        now = time.time()
-        if now - self.app._last_pose_t > 0.1:
-            self.app._last_pose_t = now
-            self.app.publish("pose", self.app._pose_view())
-        return False
+        return self.app.stop_ev.is_set()
 
     def log(self, msg, level="info"):
         self.app.log(msg, level)
@@ -415,14 +440,17 @@ class Ctx:
             j["progress"] = None
             self.app.publish("job", j)
 
-    def progress(self, i, n, text):
+    def progress(self, i, n, text, stroke=None):
         j = self.app.job
         if j:
-            j["progress"] = {"i": i, "n": n, "text": text}
+            j["progress"] = {"i": i, "n": n, "text": text, "stroke": stroke}
             self.app.publish("job", j)
 
     def smooth(self):
         return self.app.smooth()
+
+    def set_zfix(self, dz):
+        self.app.z_fix_live = float(dz)
 
     def grab(self, name):
         snap = self.app.cam.grab()
@@ -467,6 +495,14 @@ class Ctx:
         with self.app.lock:
             self.app.prompt = None
         self.app.publish("prompt", None)
+
+
+def _crop(pf, shape):
+    box = pf.drawable_box(margin=-40.0)                 # 紙外再多一點
+    c = pf.paper_to_pix([[box[0], box[1]], [box[2], box[1]], [box[2], box[3]], [box[0], box[3]]])
+    x0, y0 = np.maximum(c.min(0), 0)
+    x1, y1 = np.minimum(c.max(0), [shape[1], shape[0]])
+    return [round(float(x0), 1), round(float(y0), 1), round(float(x1 - x0), 1), round(float(y1 - y0), 1)]
 
 
 def _jd(o):

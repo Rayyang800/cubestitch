@@ -69,6 +69,8 @@ def run(ctx):
     if not pf.detect(before.color):
         raise RuntimeError(pf.describe())
     ctx.log("校正紙:" + pf.describe())
+    if hasattr(ctx, "app"):
+        ctx.app.set_paper_view(pf, before.color.shape)
     H, _ = height_map(before.depth_mm, pf.K, pf)
     box = pf.drawable_box(margin=18.0)
     pts = _grid(box, s.get("calib_grid", [3, 3]))

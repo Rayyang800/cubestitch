@@ -205,7 +205,7 @@ class ModbusArm(_Base):
                 check_stop()
                 f = self.flag()
                 now = time.monotonic()
-                if now - last_trace > 0.1:
+                if now - last_trace > 0.08:
                     last_trace = now
                     self._event("tcp_trace", pose=self.pose(), flag=f)
                 if f == 1:
@@ -235,6 +235,7 @@ class SimArm(_Base):
         self.do = 128
         self.lock = threading.RLock()
         self.on_sample = None           # callable(xyz) 每個軌跡點 (給碰撞檢查)
+        self._last_trace = 0.0
 
     def connect(self):
         return True
@@ -278,6 +279,10 @@ class SimArm(_Base):
             self.trace.append(tuple(q[:3]))
             if self.on_sample:
                 self.on_sample(q[:3])
+            now = time.monotonic()
+            if now - self._last_trace >= 0.05:
+                self._last_trace = now
+                self._event("tcp_trace", pose=list(q), flag=0)
             if dt > 0:
                 time.sleep(dt)
         self.p = b

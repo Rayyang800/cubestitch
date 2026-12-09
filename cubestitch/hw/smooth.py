@@ -225,9 +225,12 @@ class Smooth:
             sent = True
             self.write(BUF, 1)
             self._event("smooth_start", n=len(pts), speed=speed)
-            t0, cancel_t = time.monotonic(), None
+            t0, cancel_t, last_trace = time.monotonic(), None, 0.0
             while True:
                 st = self.read(BUF)[0]
+                if time.monotonic() - last_trace >= 0.08:
+                    last_trace = time.monotonic()
+                    self._event("tcp_trace", pose=self.pose(), flag=None)
                 if st == ST_DONE:
                     break
                 if st == ST_ERR:

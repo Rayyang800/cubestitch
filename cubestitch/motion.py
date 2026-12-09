@@ -88,7 +88,7 @@ def run_plan(ctx, plan, on_stroke=None):
         for k, st in enumerate(plan["strokes"]):
             if ctx.stopped():
                 raise Stopped("使用者停止")
-            ctx.progress(k, len(plan["strokes"]), f"第 {k + 1}/{len(plan['strokes'])} 條 ({st['length_mm']:.0f} mm)")
+            ctx.progress(k, len(plan["strokes"]), f"第 {k + 1}/{len(plan['strokes'])} 條 ({st['length_mm']:.0f} mm)", stroke=st["id"])
             pts = [list(p) for p in st["robot"]]
             above = _with_z(pts[0], z_safe)
             arm.move(above, speed=s["speed_travel"], linear=False, poll=ctx.stopped)
@@ -103,6 +103,8 @@ def run_plan(ctx, plan, on_stroke=None):
                     continue
                 z_fix += dz
                 fixed = True
+                if hasattr(ctx, "set_zfix"):
+                    ctx.set_zfix(z_fix)
                 rep["touched"].append({"stroke": st["id"], "dz": round(z_fix, 3)})
                 ctx.log(f"下筆修正 {z_fix:+.2f} mm (之後的筆畫都套用)" if s["touch"] == "first" else
                         f"下筆修正 {z_fix:+.2f} mm")

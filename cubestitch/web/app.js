@@ -48,13 +48,16 @@ function connect() {
     switch (m.type) {
       case "state": S = d; renderAll(); break;
       case "log": addLog(d); break;
-      case "job": if (S) S.job = d; renderJob(); break;
-      case "job_end": if (S) S.job = null; renderJob(); toast(d.ok ? `完成 (${d.dt} s)` : "結束 (看紀錄)", !d.ok); break;
+      case "job":
+        if (S && !S.job && d) clearTrail();          // 新工作:清掉上一次的同步筆跡
+        if (S) S.job = d; renderJob(); markNowStroke(); break;
+      case "job_end": if (S) S.job = null; renderJob(); markNowStroke(); toast(d.ok ? `完成 (${d.dt} s)` : "結束 (看紀錄)", !d.ok); break;
       case "prompt": prompt = d; renderPrompt(); break;
-      case "pose": case "arm": if (d && (d.pose || d.robot)) { pose = d.pose || d; renderNeedle(); } break;
+      case "pose": case "arm": if (d && (d.pose || d.robot)) onPose(d.pose || d); break;
       case "image": imgVer++; loadPhoto(); break;
       case "result": if (S) { S.result = d.result; S.view = d.view; } renderOverlay(); renderStats(); break;
       case "stroke_done": doneStrokes.add(d.id); renderOverlay(); break;
+      case "view": if (S) S.view = d; renderOverlay(); break;
     }
   };
   es.onerror = () => { $("#poseTag").textContent = "連線中斷,重試…"; };
@@ -82,7 +85,7 @@ function renderAll() {
   else { ct.textContent = "未校正 (用匯入的換算)"; ct.className = "tag warn"; }
   $("#log").innerHTML = ""; (S.logs || []).forEach(addLog);
   prompt = S.prompt; renderPrompt();
-  pose = S.pose;
+  if (S.pose) onPose(S.pose);
   renderJob(); renderOverlay(); renderStats(); renderSettings(); renderMemory();
   if ((S.images || []).includes("photo")) loadPhoto();
 }
@@ -140,7 +143,7 @@ function renderOverlay() {
   const v = S && S.view;
   const k0 = v && v.size ? W / v.size[0] : 1;
   const c = v && v.crop && $("#zoomChk").checked ? v.crop.map((x) => x * k0) : [0, 0, W, H];
-  svg.setAttribute("viewBox", c.join(" "));
+  if (!camView) svg.setAttribute("viewBox", c.join(" "));
   svg.setAttribute("preserveAspectRatio", "xMidYMid meet");
   if (photo.url) el("image", { href: photo.url, x: 0, y: 0, width: W, height: H }, svg);
   if (v && v.size) {
@@ -166,30 +169,107 @@ function renderOverlay() {
         const p = sc(s.px);
         if (prev) el("line", { x1: prev[0], y1: prev[1], x2: p[0][0], y2: p[0][1], class: "travel" }, g);
         const done = doneStrokes.has(s.id);
-        el("polyline", { points: pts(p), class: "stroke-path" + (done ? " done" : "") }, g);
+        el("polyline", { points: pts(p), class: "stroke-path" + (done ? " done" : ""), "data-sid": s.id }, g);
         el("circle", { cx: p[0][0], cy: p[0][1], r: 9, class: "stroke-dot" + (done ? " done" : "") }, g);
         el("text", { x: p[0][0], y: p[0][1], class: "stroke-num" }, g).textContent = i + 1;
         prev = p[p.length - 1];
       });
     }
   }
+  el("g", { id: "trail" }, svg);
   el("g", { id: "needle" }, svg);
+  baseView = c;
+  markNowStroke();
+  drawTrail();
   renderNeedle();
 }
 
-function renderNeedle() {
-  const g = document.getElementById("needle");
+// ------------------------------------------------------------------ 描繪同步動畫
+// 伺服器約 15 Hz 送筆尖位置 (已投影到這張俯視照片上,含高度視差);這裡用 requestAnimationFrame 補間,
+// 下筆時把走過的路徑畫成墨水,「跟著筆」時視野跟著筆尖移動。
+const trail = [];          // 每段下筆的路徑 [[x, y], ...] (照片像素)
+let curSeg = null;
+let target = null;         // 最新收到的位置
+let shown = null;          // 畫面上目前的位置 (補間)
+let baseView = [0, 0, 1280, 720];
+let camView = null;        // 目前 viewBox (跟著筆時補間)
+let lastT = 0;
+
+function clearTrail() { trail.splice(0, trail.length); curSeg = null; drawTrail(); }
+
+function onPose(p) {
+  pose = p;
+  if (!p || !p.px || !S || !S.view || !S.view.size) return;
+  const k = photo.W / S.view.size[0];
+  target = { x: p.px[0] * k, y: p.px[1] * k, x0: p.px0[0] * k, y0: p.px0[1] * k, down: !!p.down };
+  if (!shown) shown = Object.assign({}, target);
+  updatePenTag();
+}
+
+function updatePenTag() {
   const t = $("#poseTag");
-  if (pose && pose.robot) t.textContent = `筆尖 x ${pose.robot[0].toFixed(1)} y ${pose.robot[1].toFixed(1)} z ${pose.robot[2].toFixed(1)}` + (pose.h !== undefined ? ` · 離紙 ${pose.h} mm` : "");
+  if (!pose || !pose.robot) return;
+  let txt = `筆尖 x ${pose.robot[0].toFixed(1)} y ${pose.robot[1].toFixed(1)} z ${pose.robot[2].toFixed(1)}` +
+    (pose.h !== undefined ? ` · 離紙 ${pose.h} mm` : "");
+  if (pose.down) txt = "✎ 下筆中 · " + txt;
+  t.textContent = txt;
+  t.className = "tag" + (pose.down ? " ink" : "");
+}
+
+function markNowStroke() {
+  const j = S && S.job;
+  const sid = j && j.progress ? j.progress.stroke : null;
+  $$("#overlay .stroke-path").forEach((e) => e.classList.toggle("now", sid !== null && sid !== undefined && +e.dataset.sid === sid));
+}
+
+function drawTrail() {
+  const g = document.getElementById("trail");
   if (!g) return;
   g.innerHTML = "";
-  if (!layerOn("needle") || !pose || !pose.px || !S || !S.view || !S.view.size) return;
-  const k = photo.W / S.view.size[0];
-  const [x, y] = [pose.px[0] * k, pose.px[1] * k];
-  const [x0, y0] = [pose.px0[0] * k, pose.px0[1] * k];
-  el("ellipse", { cx: x0, cy: y0, rx: 7, ry: 3.5, class: "needle-shadow" }, g);
-  el("line", { x1: x0, y1: y0, x2: x, y2: y, class: "needle-line" }, g);
-  el("circle", { cx: x, cy: y, r: 7, class: "needle-tip" + (pose.h < 80 && busy ? " down" : "") }, g);
+  if (!layerOn("needle")) return;
+  for (const seg of trail) if (seg.length > 1) el("polyline", { points: pts(seg), class: "ink-trail" }, g);
+}
+
+function tick(t) {
+  const dt = Math.min(0.1, (t - lastT) / 1000 || 0.016);
+  lastT = t;
+  if (target && shown) {
+    const a = 1 - Math.exp(-dt * 18);                 // 補間:約 50 ms 追上
+    for (const key of ["x", "y", "x0", "y0"]) shown[key] += (target[key] - shown[key]) * a;
+    shown.down = target.down;
+    if (target.down) {
+      if (!curSeg) { curSeg = [[target.x, target.y]]; trail.push(curSeg); }
+      const last = curSeg[curSeg.length - 1];
+      if (Math.hypot(shown.x - last[0], shown.y - last[1]) > 0.6) { curSeg.push([shown.x, shown.y]); drawTrail(); }
+    } else curSeg = null;
+    renderNeedle();
+  }
+  // 跟著筆:viewBox 以筆尖為中心、寬 = 紙範圍的 40%
+  const svg = $("#overlay");
+  let want = baseView;
+  if ($("#followChk").checked && shown && busy) {
+    const w = baseView[2] * 0.4, h = baseView[3] * 0.4;
+    want = [shown.x - w / 2, shown.y - h / 2, w, h];
+  }
+  if (!camView) camView = want.slice();
+  const b = 1 - Math.exp(-dt * 4);
+  for (let i = 0; i < 4; i++) camView[i] += (want[i] - camView[i]) * b;
+  if (svg) svg.setAttribute("viewBox", camView.map((v) => v.toFixed(2)).join(" "));
+  requestAnimationFrame(tick);
+}
+requestAnimationFrame(tick);
+
+function renderNeedle() {
+  const g = document.getElementById("needle");
+  if (!g) return;
+  g.innerHTML = "";
+  if (!layerOn("needle") || !shown) return;
+  const x = shown.x, y = shown.y, x0 = shown.x0, y0 = shown.y0, down = shown.down;
+  const r = camView ? Math.max(2.5, camView[2] / 150) : 7;     // 放大時針頭不要變超大
+  el("ellipse", { cx: x0, cy: y0, rx: r, ry: r / 2, class: "needle-shadow" }, g);
+  el("line", { x1: x0, y1: y0, x2: x, y2: y, class: "needle-line", "stroke-width": r / 5 }, g);
+  if (down) el("circle", { cx: x, cy: y, r: r * 2.2, class: "needle-ripple" }, g);
+  el("circle", { cx: x, cy: y, r: r, class: "needle-tip" + (down ? " down" : ""), "stroke-width": r / 2.5 }, g);
 }
 
 function renderStats() {
@@ -283,6 +363,7 @@ function bind() {
   $$("#touchSeg button").forEach((b) => (b.onclick = () => api("/api/settings", { touch: b.dataset.v })));
   $("#sceneBtn").onclick = () => api("/api/scene", { seed: +$("#seed").value });
   $$("#layers input").forEach((c) => (c.onchange = renderOverlay));
+  $("#clearTrail").onclick = clearTrail;
   $$(".nudges button").forEach((b) => (b.onclick = () => answer("nudge", +b.dataset.dz)));
   $("#tOk").onclick = () => answer("ok");
   $("#tSkip").onclick = () => answer("skip");
