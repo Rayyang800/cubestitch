@@ -4,7 +4,8 @@ const $ = (s) => document.querySelector(s);
 const $$ = (s) => Array.from(document.querySelectorAll(s));
 const SVGNS = "http://www.w3.org/2000/svg";
 
-const STAGE_NAMES = { photo: "拍照", seams: "找縫", plan: "規劃", draw: "描繪", check: "檢查", touch: "對高度", measure: "量記號", home: "回家" };
+const JOB_NAMES = { stitch: "縫合", scan: "看一看", draw: "照計畫畫", calibrate: "叉叉校正", calibrate_scan: "掃描校正", home: "回家", check: "檢查筆跡" };
+const STAGE_NAMES = { scan: "掃描", photo: "拍照", seams: "找縫", plan: "規劃", draw: "描繪", check: "檢查", touch: "對高度", measure: "量記號", home: "回家" };
 const PRESETS = { photo_l: "照片 L 形", row3: "一排三個", tower: "疊高塔", grid2x2: "2×2", rotated: "斜放", steps: "高低差", random: "隨機" };
 const FIELDS = [
   ["speed_travel", "空中移動速度 %", "number"], ["speed_draw", "描繪速度 %", "number"],
@@ -14,6 +15,9 @@ const FIELDS = [
   ["wall_clear_mm", "離高牆至少 mm (筆身)", "number"], ["draw_steps", "高低差邊也畫 (畫在低面)", "checkbox"],
   ["use_feedback", "套用筆跡回饋修正", "checkbox"], ["calib_shape", "校正記號", "select:x=叉叉 X,plus=十字 +"],
   ["calib_reuse_height", "校正沿用記憶的紙面高度 (背高度)", "checkbox"], ["calib_press_mm", "校正下筆再壓 mm", "number"],
+  ["aruco_tag_mm", "ArUco 名目邊長 mm (掃描校正會量真的)", "number"],
+  ["scan_dxy", "掃描校正水平範圍 mm", "number"], ["scan_dz", "掃描校正下降範圍 mm", "number"],
+  ["scan_reuse_pen", "掃描校正沿用上次的碰點 (只有板子動過時)", "checkbox"],
   ["robot_ip", "手臂 IP", "text"], ["sim_time_scale", "模擬時間倍率 (1 = 真實)", "number"],
 ];
 
@@ -70,6 +74,12 @@ function renderAll() {
   $$("#modeSwitch button").forEach((b) => b.classList.toggle("on", b.dataset.v === st.mode));
   $$("#motionToggle button").forEach((b) => b.classList.toggle("on", b.dataset.v === st.motion));
   $$("#touchSeg button").forEach((b) => b.classList.toggle("on", b.dataset.v === st.touch));
+  $$("#boardSeg button").forEach((b) => b.classList.toggle("on", b.dataset.v === st.board));
+  $("#boardNote").textContent = st.board === "aruco"
+    ? "灰綠板面、四角 ArUco 5×5 (ID 1~4)。用「掃描校正」:手臂平移掃過板子,你只要把筆尖對準一個 tag 角。"
+    : "白色護貝紙、四角 AprilTag 36h11。用「叉叉校正」。";
+  $("#calBtn").classList.toggle("dim", st.board === "aruco");
+  $("#scanCalBtn").classList.toggle("dim", st.board !== "aruco");
   $("#simCard").style.display = S.sim ? "" : "none";
   $("#scenes").innerHTML = "";
   for (const [k, v] of Object.entries(PRESETS)) {
@@ -105,14 +115,14 @@ function renderJob() {
   const j = S && S.job;
   busy = !!j;
   $("#sewBtn").classList.toggle("busy", busy);
-  ["#sewBtn", "#scanBtn", "#drawBtn", "#calBtn", "#checkBtn"].forEach((s) => ($(s).disabled = busy));
-  $$("#modeSwitch button, #scenes button, #sceneBtn").forEach((b) => (b.disabled = busy));
+  ["#sewBtn", "#scanBtn", "#drawBtn", "#calBtn", "#scanCalBtn", "#checkBtn"].forEach((s) => ($(s).disabled = busy));
+  $$("#modeSwitch button, #scenes button, #sceneBtn, #boardSeg button").forEach((b) => (b.disabled = busy));
   const stages = j ? j.stages : ["photo", "seams", "plan", "draw", "check"];
   $("#stages").innerHTML = stages.map((s) => {
     const cls = j && j.stage === s ? "now" : j && j.done.includes(s) ? "done" : "";
     return `<li class="${cls}"><i></i>${STAGE_NAMES[s] || s}</li>`;
   }).join("");
-  $("#prog").textContent = j && j.progress ? j.progress.text : j ? `進行中:${j.name}` : "";
+  $("#prog").textContent = j && j.progress ? j.progress.text : j ? `進行中:${JOB_NAMES[j.name] || j.name}` : "";
 }
 
 const photo = { url: null, W: 1280, H: 720 };
@@ -318,7 +328,11 @@ function renderSettings() {
 
 function renderMemory() {
   const c = S.calibration, fb = S.feedback;
-  let h = S.calibrated
+  let h = S.calibrated && c.method === "scan"
+    ? `掃描校正 (不畫):${c.n} 個姿態,殘差 rms <b>${c.rms_mm}</b> mm · tag 實際比例 ${c.tag_scale}` +
+      (c.depth_scale ? ` (深度 ${c.depth_scale})` : "") + (c.imu_deg != null ? ` · IMU 夾角 ${c.imu_deg}°` : "") +
+      ` · 板面傾斜 ${c.board_tilt_deg}°<br>碰點高度 z = <b>${(+c.z_touch).toFixed(2)}</b> mm · ${c.created || ""}`
+    : S.calibrated
     ? `校正:${c.source},${c.n} 點,rms <b>${c.rms_mm}</b> mm,LOO 最大 ${c.loo_max_mm} mm<br>紙面接觸高度 z = <b>${(+c.z_touch).toFixed(2)}</b> mm · ${c.created || ""}`
     : `尚未叉叉校正:使用 ${c.source}`;
   if (fb.height_bias.length) h += `<br>下筆高度修正 (最近):${fb.height_bias.map((r) => (r.dz > 0 ? "+" : "") + r.dz).join(", ")} mm`;
@@ -336,13 +350,23 @@ function renderPrompt() {
   $("#tSkip").style.display = i.skip ? "" : "none";
   const gap = i.sim_gap;
   $("#tGap").textContent = gap === undefined ? "看著筆尖,剛好碰到就按確定" : `模擬:筆尖離表面 ${gap.toFixed(2)} mm` + (gap <= 0.15 ? " (碰到了)" : "");
+  $("#xyPad").hidden = !i.xy;
+  if (i.xy) {
+    $("#tXY").innerHTML = `已水平移動 <b>${(i.dx > 0 ? "+" : "") + i.dx.toFixed(2)}, ${(i.dy > 0 ? "+" : "") + i.dy.toFixed(2)}</b> mm` +
+      (i.sim_xy ? ` · 模擬:離 tag 角還差 ${i.sim_xy.map((v) => v.toFixed(2)).join(", ")} mm` : "");
+  }
   const shown = gap === undefined ? i.dz : gap;
   $("#gaugePen").style.bottom = `${40 + Math.max(-6, Math.min(30, shown)) * 2.5}px`;
 }
 
-async function answer(action, dz) {
+async function answer(action, dz, dx, dy) {
   if (!prompt) return;
-  await api("/api/answer", { id: prompt.id, action, dz });
+  await api("/api/answer", { id: prompt.id, action, dz, dx, dy });
+}
+
+function nudgeXY(dx, dy) {
+  const k = +$("#xyStep").value;
+  answer("nudge", 0, dx * k, dy * k);
 }
 
 // ------------------------------------------------------------------ 操作
@@ -353,6 +377,12 @@ function bind() {
   $("#calBtn").onclick = () => {
     if (confirm("叉叉校正:手臂會在紙上 (避開方塊) 畫 3×3 個記號。筆夾好了嗎?")) run("calibrate");
   };
+  $("#scanCalBtn").onclick = () => {
+    if (S.settings.board !== "aruco") { alert("掃描校正是給「最早的板子」(四角 ArUco) 用的:先切換工作台"); return; }
+    if (confirm("掃描校正 (不畫記號):手臂會在板子上方平移拍約 10 張,接著請你把筆尖對準一個 tag 的外角、降到剛好碰到。筆夾好了嗎?")) run("calibrate_scan");
+  };
+  $$("#boardSeg button").forEach((b) => (b.onclick = () => api("/api/settings", { board: b.dataset.v })));
+  $$("#xyPad button").forEach((b) => (b.onclick = () => nudgeXY(+(b.dataset.dx || 0), +(b.dataset.dy || 0))));
   $("#checkBtn").onclick = () => run("check");
   $("#stopBtn").onclick = async () => { await api("/api/stop", {}); setTimeout(() => { if (!busy) run("home"); }, 400); };
   $$("#modeSwitch button").forEach((b) => (b.onclick = () => {
@@ -379,6 +409,10 @@ function bind() {
     if (e.key === "ArrowUp") { answer("nudge", big); e.preventDefault(); }
     if (e.key === "ArrowDown") { answer("nudge", -big); e.preventDefault(); }
     if (e.key === "Enter") { answer("ok"); e.preventDefault(); }
+    if (prompt.info && prompt.info.xy) {
+      const m = { a: [-1, 0], d: [1, 0], w: [0, 1], s: [0, -1] }[e.key.toLowerCase()];
+      if (m) { nudgeXY(m[0], m[1]); e.preventDefault(); }
+    }
   });
 }
 

@@ -34,7 +34,16 @@ class RealSenseCamera:
         cfg = rs.config()
         cfg.enable_stream(rs.stream.color, w, h, rs.format.bgr8, fps)
         cfg.enable_stream(rs.stream.depth, w, h, rs.format.z16, fps)
-        prof = pipe.start(cfg)
+        self.has_imu = False
+        try:                                  # D435i 有 IMU:加速度計 = 重力方向 (掃描校正用來檢查相機姿態)
+            cfg.enable_stream(rs.stream.accel)
+            prof = pipe.start(cfg)
+            self.has_imu = True
+        except Exception:      # noqa: BLE001
+            cfg = rs.config()
+            cfg.enable_stream(rs.stream.color, w, h, rs.format.bgr8, fps)
+            cfg.enable_stream(rs.stream.depth, w, h, rs.format.z16, fps)
+            prof = pipe.start(cfg)
         dev = prof.get_device()
         ds = dev.first_depth_sensor()
         try:                                  # 深度單位 0.1 mm (Delta_Arm 實測比預設 1 mm 穩)
@@ -58,9 +67,16 @@ class RealSenseCamera:
     def grab(self, n_depth=15):
         """彩色取最後一張,深度取 n_depth 張的中位數 (0 = 無效)。"""
         self.open()
-        color, stack = None, []
+        import pyrealsense2 as rs
+        color, stack, acc = None, [], []
         for _ in range(n_depth):
-            fr = self.align.process(self.pipe.wait_for_frames())
+            raw = self.pipe.wait_for_frames()
+            if self.has_imu:
+                m = raw.first_or_default(rs.stream.accel)
+                if m:
+                    a = m.as_motion_frame().get_motion_data()
+                    acc.append([a.x, a.y, a.z])
+            fr = self.align.process(raw)
             c, d = fr.get_color_frame(), fr.get_depth_frame()
             if not c or not d:
                 continue
@@ -73,8 +89,10 @@ class RealSenseCamera:
         with np.errstate(all="ignore"):
             depth = np.nanmedian(S, axis=0)
         depth = np.nan_to_num(depth, nan=0.0).astype(np.float32)
-        return Snapshot(color, depth, self.K, {"source": "realsense", "n_depth": len(stack),
-                                               "time": time.strftime("%Y-%m-%dT%H:%M:%S")})
+        meta = {"source": "realsense", "n_depth": len(stack), "time": time.strftime("%Y-%m-%dT%H:%M:%S")}
+        if acc:
+            meta["imu_accel"] = np.median(np.asarray(acc), 0).tolist()     # m/s^2,相機座標 (靜止時 = 往上的方向)
+        return Snapshot(color, depth, self.K, meta)
 
 
 class ReplayCamera:
@@ -110,6 +128,40 @@ def sim_truth(seed=7):
     return {"A": A.tolist(), "t": tt.tolist(), "z_touch": float(t["z_touch"]) + 0.8, "home": t["home"]}
 
 
+def _polar(A):
+    u, _, vt = np.linalg.svd(np.asarray(A, float))
+    return u @ vt
+
+
+def aruco_board():
+    from .vision.paper import ARUCO_LAYOUT
+    with open(ARUCO_LAYOUT, encoding="utf-8") as f:
+        return ARUCO_LAYOUT, json.load(f)
+
+
+def sim_truth_aruco(seed=7):
+    """模擬「最早的 ArUco 工作台」:板面座標 (真實 mm) -> 手臂的真值,以及 home 相機相對板面的姿態。
+    板子相對護貝紙的位置 (board_to_sheet) 借用實機 home 相機姿態;換算是純旋轉 (板面 mm = 手臂 mm)。"""
+    with open(os.path.join(config.ASSETS, "home_camera.json"), encoding="utf-8") as f:
+        hc = json.load(f)
+    t = hc["true_paper_to_robot"]
+    _, lay = aruco_board()
+    bs = lay["board_to_sheet"]
+    Rz = _rot(bs["deg"])
+    sv = np.asarray(bs["s"], float)
+    U = _polar(t["A"])
+    k = float(np.sqrt(abs(np.linalg.det(np.asarray(t["A"], float)))))   # 護貝紙單位 -> mm (印刷比例)
+    rng = np.random.default_rng(seed)
+    A = U @ Rz
+    tt = k * (U @ sv) + np.asarray(t["t"], float) + rng.normal(0, 1.0, 2) + [1.5, -2.0]
+    Rz3 = np.eye(3)
+    Rz3[:2, :2] = Rz
+    Rc = np.asarray(hc["R_cam_from_paper"], float)
+    tc = np.asarray(hc["t_cam_from_paper_mm"], float)
+    cam = {"K": hc["K"], "R": Rc @ Rz3, "t": k * (Rc @ np.array([sv[0], sv[1], 0.0]) + tc)}
+    return {"A": A.tolist(), "t": tt.tolist(), "z_touch": float(t["z_touch"]) + 0.8, "home": t["home"], "cam": cam}
+
+
 class CollisionError(RuntimeError):
     pass
 
@@ -119,7 +171,14 @@ class SimWorld:
 
     PEN_COLOR = [150, 60, 25]          # BGR (藍色白板筆);校正可用任何顏色
 
-    def __init__(self, scene, truth=None, pen_color=None):
+    def __init__(self, scene, truth=None, pen_color=None, board="sheet"):
+        self.board = board
+        self.layout, self.cam, self.board_layout = None, None, None
+        if board == "aruco":
+            self.layout, self.board_layout = aruco_board()
+            truth = truth or sim_truth_aruco()
+            self.cam = truth["cam"]
+            scene = _shift_scene(scene, self.board_layout.get("scene_shift_mm", (0, 0)))
         self.scene = scene
         self.truth = truth or sim_truth()
         self.A = np.asarray(self.truth["A"], float)
@@ -134,6 +193,20 @@ class SimWorld:
 
     def to_paper(self, rxy):
         return np.linalg.solve(self.A, np.asarray(rxy, float) - self.t)
+
+    def board_point_robot(self, tag_id, corner=None):
+        """ArUco 工作台:tag 的某個角 (或中心) 的真實手臂座標 (筆尖要去的地方)。"""
+        t = next(t for t in self.board_layout["tags"] if t["id"] == tag_id)
+        c = np.asarray(t["corners_mm"], float)
+        b = c.mean(0) if corner is None else c[corner]
+        return self.A @ b + self.t
+
+    def imu(self, rng=None):
+        """模擬 D435i 加速度計 (m/s^2,相机座標):靜止時量到的是「往上」的方向。"""
+        R = np.asarray(self.cam["R"] if self.cam else _cam_R(), float)
+        a = R @ np.array([0.0, 0.0, -9.81])                       # 紙面 / 板面 z 朝下 -> 往上 = -z
+        rng = rng or np.random.default_rng()
+        return (a + rng.normal(0, 0.03, 3) + np.array([0.04, -0.03, 0.02])).tolist()
 
     TIP_R = 0.9                        # 白板筆筆尖半徑:方塊間的小縫 (< 1.8 mm) 會被筆尖跨過去
 
@@ -210,6 +283,26 @@ class SimCamera:
             dxy = np.linalg.solve(self.world.A, d[:2])          # 手臂位移 -> 紙面位移
             off = np.array([dxy[0], dxy[1], -d[2]])              # 紙面 z 朝下 (相機在 z<0)
         self.n += 1
-        img, depth, K = render(self.world.snapshot_scene(), cam_offset=off, seed=self.seed + self.n)
+        kw = {}
+        if self.world.cam is not None:
+            kw = {"cam": self.world.cam, "layout": self.world.layout}
+        img, depth, K = render(self.world.snapshot_scene(), cam_offset=off, seed=self.seed + self.n, **kw)
         return Snapshot(img, depth, K, {"source": "sim", "scene": self.world.scene.get("name"),
-                                        "cam_offset_mm": off.tolist()})
+                                        "cam_offset_mm": off.tolist(),
+                                        "imu_accel": self.world.imu(np.random.default_rng(self.seed + self.n))})
+
+
+def _cam_R():
+    with open(os.path.join(config.ASSETS, "home_camera.json"), encoding="utf-8") as f:
+        return json.load(f)["R_cam_from_paper"]
+
+
+def _shift_scene(scene, d):
+    import copy
+    sc = copy.deepcopy(scene)
+    for c in sc.get("cubes", []):
+        c["x"] += d[0]
+        c["y"] += d[1]
+    for k in sc.get("ink", []):
+        k["pts"] = [[p[0] + d[0], p[1] + d[1]] for p in k["pts"]]
+    return sc

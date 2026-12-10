@@ -227,3 +227,12 @@ small { display: block; font-size: 11px; opacity: .75; }
   animation: ripple .9s ease-out infinite; }
 @keyframes ripple { from { transform: scale(.4); opacity: .9; } to { transform: scale(1.4); opacity: 0; } }
 .tag.ink { border-color: var(--red); color: #ffd0c7; background: rgba(229,83,61,.18); }
+
+/* ---- 工作台切換、掃描校正的水平微調 ---- */
+#boardSeg button small { display: block; font-size: 11px; opacity: .7; }
+.tools button.dim { opacity: .45; }
+.xypad { margin: 12px 0 4px; }
+.xyhint { font-size: 13px; margin-bottom: 8px; }
+.xygrid { display: grid; grid-template-columns: repeat(3, 64px); gap: 6px; justify-content: center; align-items: center; }
+.xygrid button { background: var(--denim); color: #fff; border: 0; border-radius: 10px; padding: 10px 0; font-weight: 700; }
+.xygrid select { height: 38px; border-radius: 8px; text-align: center; }

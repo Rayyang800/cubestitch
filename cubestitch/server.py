@@ -128,7 +128,8 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/settings":
                 old = config.settings()
                 s = config.update_settings(b)
-                if (s["mode"] != old["mode"] or s["robot_ip"] != old["robot_ip"]) and not APP.job:
+                if (s["mode"] != old["mode"] or s["robot_ip"] != old["robot_ip"]
+                        or s.get("board") != old.get("board")) and not APP.job:
                     APP.reset_hardware()
                 APP.publish("state", APP.state())
                 return self._ok({"settings": s})
@@ -147,6 +148,8 @@ class Handler(BaseHTTPRequestHandler):
                 m = config.memory()
                 if b.get("what") == "calibration":
                     m["calibration"] = None
+                    if config.settings().get("board") == "aruco" and os.path.isfile(config.learned_board_path()):
+                        os.remove(config.learned_board_path())
                 m["height_bias"], m["xy_offset"] = [], []
                 config.save_memory(m)
                 APP.publish("state", APP.state())

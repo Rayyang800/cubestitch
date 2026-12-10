@@ -44,7 +44,22 @@ def paper_texture(layout=DEFAULT_LAYOUT, ppm=TEX_PPM):
         lay = json.load(f)
     W, H = lay["paper_mm"]
     tex = np.full((int(H * ppm), int(W * ppm), 3), 236, np.uint8)
-    tex[...] = (232, 236, 238)
+    tex[...] = lay.get("board_bgr", (232, 236, 238))
+    if lay.get("stains"):                                       # 舊工作台:板面上有洗不掉的筆跡、污點
+        rng = np.random.default_rng(3)
+        for _ in range(int(lay["stains"])):
+            c = (int(rng.uniform(0, W * ppm)), int(rng.uniform(0, H * ppm)))
+            col = [int(v) for v in rng.choice([[60, 60, 60], [150, 110, 80], [120, 150, 110], [70, 70, 170]])]
+            r = int(rng.uniform(0.6, 3.0) * ppm)
+            cv2.circle(tex, c, r, col, -1 if rng.random() < 0.6 else max(1, r // 3), cv2.LINE_AA)
+    pad = float(lay.get("pad_mm", 0.0))
+    for t in lay["tags"]:                                       # tag 印在白紙上再貼到板子上
+        if pad <= 0:
+            break
+        cs = np.float32(t["corners_mm"])
+        x0, y0 = cs.min(0) - pad
+        x1, y1 = cs.max(0) + pad
+        cv2.rectangle(tex, (int(x0 * ppm), int(y0 * ppm)), (int(x1 * ppm), int(y1 * ppm)), (236, 240, 242), -1)
     for t in lay["tags"]:
         n = 8 if lay["family"] == "36h11" else 7                # 36h11:6x6 + 黑框 = 8 格
         S_ = 400

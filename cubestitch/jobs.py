@@ -28,6 +28,7 @@ STAGES = {
     "scan": ["photo", "seams", "plan"],
     "draw": ["draw", "check"],
     "calibrate": ["photo", "touch", "draw", "measure"],
+    "calibrate_scan": ["photo", "scan", "touch", "measure"],
     "home": ["home"],
     "check": ["check"],
 }
@@ -111,7 +112,7 @@ class App:
                 from .sim import scene as sc
                 if scene is None:
                     scene = sc.preset(s["sim_scene"], seed=int(s["sim_seed"]))
-                self.world = SimWorld(scene)
+                self.world = SimWorld(scene, board=s.get("board", "sheet"))
                 self.arm = SimArm(s["home"], time_scale=float(s["sim_time_scale"]))
                 self.arm.on_sample = self._sim_sample
                 self.cam = SimCamera(self.world, self.arm.pose, s["home"])
@@ -165,7 +166,7 @@ class App:
         校正時 (沒有筆畫) 用紙面高度。"""
         pl = (self.result or {}).get("plan")
         z = float(p[2])
-        if self.job and self.job.get("name") == "calibrate" or not pl:
+        if self.job and self.job.get("name") in ("calibrate", "calibrate_scan") or not pl:
             cal = config.memory().get("calibration") or config.default_calibration()
             return z <= float(cal["z_touch"]) + 0.8
         best = None
@@ -214,7 +215,8 @@ class App:
     # ------------------------------------------------------------ 工作
     def start(self, name, **kw):
         fn = {"stitch": self._job_stitch, "scan": self._job_scan, "draw": self._job_draw,
-              "calibrate": self._job_calibrate, "home": self._job_home, "check": self._job_check}.get(name)
+              "calibrate": self._job_calibrate, "calibrate_scan": self._job_calibrate_scan,
+              "home": self._job_home, "check": self._job_check}.get(name)
         if fn is None:
             raise KeyError(name)
         with self.lock:
@@ -408,6 +410,15 @@ class App:
     def _job_home(self, ctx):
         ctx.stage("home")
         lift_home(ctx)
+
+    def _job_calibrate_scan(self, ctx):
+        from . import calib_scan
+        if ctx.settings.get("board") != "aruco":
+            raise RuntimeError("掃描校正是給 ArUco 工作台用的:先在設定把「工作台」切到 ArUco")
+        cal = calib_scan.run(ctx)
+        config.set_calibration(cal)
+        self.result["calibration"] = cal
+        self.arm.limits.z_min = cal["z_touch"] - 1.5 - 3.0
 
     def _job_calibrate(self, ctx):
         from . import calib

@@ -67,10 +67,20 @@
       </div>
     </div>
 
+    <div class="card">
+      <h3>工作台</h3>
+      <div class="seg" id="boardSeg" role="radiogroup">
+        <button data-v="sheet">護貝紙 <small>AprilTag</small></button>
+        <button data-v="aruco">最早的板子 <small>四角 ArUco</small></button>
+      </div>
+      <p class="note" id="boardNote"></p>
+    </div>
+
     <div class="card tools">
       <button id="scanBtn">👁 看一看<small>只拍照規劃</small></button>
       <button id="drawBtn">🧵 照計畫畫<small>用上次的規劃</small></button>
       <button id="calBtn">✕ 叉叉校正<small>任何顏色的筆</small></button>
+      <button id="scanCalBtn">📷 掃描校正<small>不畫,只碰一點</small></button>
       <button id="checkBtn">🔍 檢查筆跡<small>再拍一次比對</small></button>
     </div>
 
@@ -96,6 +106,15 @@
         <div>距離預測 <b id="tDz">0.00</b> mm</div>
         <div class="simgap" id="tGap"></div>
       </div>
+    </div>
+    <div class="xypad" id="xyPad" hidden>
+      <div class="xyhint" id="tXY"></div>
+      <div class="xygrid">
+        <span></span><button data-dy="1">+Y</button><span></span>
+        <button data-dx="-1">−X</button><select id="xyStep" aria-label="水平步距 mm"><option value="0.2">0.2</option><option value="1" selected>1</option><option value="3">3</option></select><button data-dx="1">+X</button>
+        <span></span><button data-dy="-1">−Y</button><span></span>
+      </div>
+      <p class="note">手臂座標的 X / Y (mm)。先在空中對準 tag 外角,再往下;碰到之後不要水平移動。鍵盤 W A S D。</p>
     </div>
     <div class="nudges">
       <button data-dz="1">▲ 1</button><button data-dz="0.2">▲ 0.2</button>

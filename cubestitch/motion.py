@@ -39,32 +39,50 @@ def _with_z(p, z):
     return [p[0], p[1], z] + list(p[3:])
 
 
-def touch(ctx, pose_contact, title, allow_skip=True):
+def touch(ctx, pose_contact, title, allow_skip=True, xy=False, approach=None, sim_aim=None, down_max=8.0):
     """手臂停在 pose_contact 上方 approach_mm,讓使用者用按鈕微調到剛好碰到。
-    回傳修正量 dz (= 實際接觸 z − 預測接觸 z),或 None = 跳過。"""
+    回傳修正量 dz (= 實際接觸 z − 預測接觸 z),或 None = 跳過。
+    xy=True:也可以水平微調 (掃描校正:把筆尖對準 tag 的角),回傳 (dx, dy, dz)。
+    sim_aim:模擬用,回傳筆尖該去的手臂 xy (給模擬操作員 / 網頁顯示差多少)。"""
     s = ctx.settings
     arm = ctx.arm
     z_pred = pose_contact[2]
-    z = z_pred + s["approach_mm"]
-    arm.move(_with_z(pose_contact, z), speed=s["speed_draw"], linear=True, poll=ctx.stopped)
+    z = z_pred + (s["approach_mm"] if approach is None else approach)
+    x, y = float(pose_contact[0]), float(pose_contact[1])
+    x0, y0 = x, y
+    arm.move([x, y, z] + list(pose_contact[3:]), speed=s["speed_draw"], linear=True, poll=ctx.stopped)
     while True:
         info = {"title": title, "z": round(z, 2), "z_pred": round(z_pred, 2), "dz": round(z - z_pred, 2),
-                "skip": allow_skip}
+                "skip": allow_skip, "xy": bool(xy)}
+        if xy:
+            info.update({"dx": round(x - x0, 2), "dy": round(y - y0, 2)})
         if ctx.world is not None:
             info["sim_gap"] = round(ctx.world.gap(arm.pose()), 2)
+            if sim_aim is not None:
+                aim = np.asarray(sim_aim(), float)
+                info["sim_xy"] = [round(float(aim[0] - x), 2), round(float(aim[1] - y), 2)]
         ans = ctx.ask("touch", info, keep=True)
         a = ans.get("action")
         if a == "nudge":
-            dz = float(np.clip(float(ans.get("dz", 0)), -3, 3))
+            dz = float(np.clip(float(ans.get("dz", 0) or 0), -3, 3))
+            dx = float(np.clip(float(ans.get("dx", 0) or 0), -3, 3)) if xy else 0.0
+            dy = float(np.clip(float(ans.get("dy", 0) or 0), -3, 3)) if xy else 0.0
             z_new = z + dz
-            if z_new < z_pred - 8:
-                ctx.log("不能再往下:已經比預測低 8 mm (請確認筆有沒有夾好)", "warn")
+            if z_new < z_pred - down_max:
+                ctx.log(f"不能再往下:已經比預測低 {down_max:.0f} mm (請確認筆有沒有夾好)", "warn")
                 continue
-            arm.move(_with_z(pose_contact, z_new), speed=min(5, s["speed_draw"]), linear=True, poll=ctx.stopped)
-            z = z_new
+            if abs(x + dx - x0) > 25 or abs(y + dy - y0) > 25:
+                ctx.log("水平微調不能超過 25 mm:估計差太多,請停止後檢查", "warn")
+                continue
+            if (dx or dy) and ctx.world is not None and ctx.world.gap([x + dx, y + dy, z_new]) < -0.3:
+                ctx.log("模擬:筆尖壓著表面時不要水平移動,先往上一點", "warn")
+                continue
+            arm.move([x + dx, y + dy, z_new] + list(pose_contact[3:]), speed=min(5, s["speed_draw"]), linear=True,
+                     poll=ctx.stopped)
+            x, y, z = x + dx, y + dy, z_new
         elif a == "ok":
             ctx.close_prompt()
-            return z - z_pred
+            return (x - x0, y - y0, z - z_pred) if xy else z - z_pred
         elif a == "skip" and allow_skip:
             ctx.close_prompt()
             return None

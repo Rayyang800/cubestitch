@@ -37,6 +37,11 @@ DEFAULTS = {
     "calib_press_mm": 0.3,
     "calib_shape": "x",             # x = 叉叉;plus = 十字
     "calib_reuse_height": True,     # 校正沿用記憶的紙面接觸高度 (不用人工找高度)
+    "board": "sheet",               # sheet = 護貝紙 (四角 AprilTag);aruco = 最早的工作台 (四角 ArUco 5x5,灰綠板面)
+    "aruco_tag_mm": 50.0,           # ArUco 黑框外邊長 (名目值;掃描校正會用手臂位移量出真正比例)
+    "scan_dxy": 30.0,               # 掃描校正:水平移動範圍 (mm)
+    "scan_dz": 70.0,                # 掃描校正:往下移動範圍 (mm)
+    "scan_reuse_pen": False,        # 掃描校正沿用上次碰點的筆尖偏移 (板子移動過、筆和相機沒動過時,不必再碰點)
     "sim_scene": "photo_l",
     "sim_seed": 0,
     "sim_time_scale": 0.15,         # 模擬手臂時間倍率 (1 = 真實速度,0 = 瞬間)
@@ -94,12 +99,22 @@ def update_settings(patch):
 
 # ---------------------------------------------------------------- 記憶
 def memory():
+    """校正分工作台存:護貝紙 = "calibration",ArUco 工作台 = "calibration_aruco"。
+    回傳的 m["calibration"] 永遠是「目前工作台」的那一份。"""
     with _lock:
-        return _load("memory.json", {"calibration": None, "calib_history": [], "height_bias": [], "xy_offset": []})
+        m = _load("memory.json", {"calibration": None, "calib_history": [], "height_bias": [], "xy_offset": []})
+        if settings().get("board") == "aruco":
+            m["_sheet_cal"] = m.get("calibration")
+            m["calibration"] = m.get("calibration_aruco")
+        return m
 
 
 def save_memory(m):
     with _lock:
+        m = dict(m)
+        if "_sheet_cal" in m:
+            m["calibration_aruco"] = m.get("calibration")
+            m["calibration"] = m.pop("_sheet_cal")
         _save("memory.json", m)
 
 
@@ -124,6 +139,10 @@ def add_feedback(kind, rec):
         lst.append(dict(rec, t=time.strftime("%Y-%m-%dT%H:%M:%S")))
         m[kind] = lst[-30:]
         save_memory(m)
+
+
+def learned_board_path():
+    return os.path.join(DATA, "aruco_board_learned.json")
 
 
 def default_calibration():

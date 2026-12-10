@@ -24,7 +24,50 @@ DEFAULT_LAYOUT = os.path.join(os.path.dirname(HERE), "assets", "lab_sheet_layout
 # D435i 彩色內參 @1280x720 (實驗室那台,沒有快照內參時才用)
 DEFAULT_K = np.array([[911.49, 0.0, 638.875], [0.0, 911.71, 364.43], [0.0, 0.0, 1.0]])
 FAMILIES = {"36h11": cv2.aruco.DICT_APRILTAG_36h11, "25h9": cv2.aruco.DICT_APRILTAG_25h9,
-            "16h5": cv2.aruco.DICT_APRILTAG_16h5}
+            "16h5": cv2.aruco.DICT_APRILTAG_16h5, "5x5_100": cv2.aruco.DICT_5X5_100,
+            "4x4_50": cv2.aruco.DICT_4X4_50}
+ARUCO_LAYOUT = os.path.join(os.path.dirname(HERE), "assets", "aruco_board_layout.json")
+
+
+def active_layout():
+    """目前工作台的版面檔:設定 board = sheet (護貝紙 AprilTag) 或 aruco (最早的四角 ArUco 工作台)。
+    ArUco 工作台用掃描校正「學到」的版面 (data/aruco_board_learned.json);還沒學過就用名目版面。"""
+    from .. import config
+    if config.settings().get("board") == "aruco":
+        learned = config.learned_board_path()
+        return learned if os.path.isfile(learned) else ARUCO_LAYOUT
+    return DEFAULT_LAYOUT
+
+
+def square_obj(L):
+    """單一 tag 的角點 (tag 自己的座標,mm),順序 = OpenCV 偵測到的角點順序 (SOLVEPNP_IPPE_SQUARE 規定)。"""
+    h = L / 2.0
+    return np.float32([[-h, h, 0], [h, h, 0], [h, -h, 0], [-h, -h, 0]])
+
+
+def single_tag_poses(bgr, family, tag_mm, K, dist=None, ids=None):
+    """每個 tag 各自 PnP (不需要知道 tag 在板上的位置)。
+    回傳 {id: {"px": 4x2 像素, "X": 4x3 角點在相機座標 (mm), "R", "t", "reproj_px"}}。"""
+    gray = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY) if bgr.ndim == 3 else bgr
+    K = K_from(K)
+    dist = np.zeros(5) if dist is None else np.asarray(dist, float)
+    corners, found, _ = make_detector(family)(gray)
+    out = {}
+    obj = square_obj(tag_mm)
+    for c, i in zip(corners, found if found is not None else []):
+        i = int(np.ravel(i)[0])
+        if (ids is not None and i not in ids) or i in out:
+            continue
+        img = np.asarray(c, np.float64).reshape(4, 2)
+        ok, rvec, tvec = cv2.solvePnP(obj, img, K, dist, flags=cv2.SOLVEPNP_IPPE_SQUARE)
+        if not ok:
+            continue
+        rvec, tvec = cv2.solvePnPRefineLM(obj, img, K, dist, rvec, tvec)
+        R, _ = cv2.Rodrigues(rvec)
+        X = (R @ obj.T.astype(float)).T + tvec.ravel()
+        pr, _ = cv2.projectPoints(obj, rvec, tvec, K, dist)
+        out[i] = {"px": img, "X": X, "R": R, "t": tvec.ravel(), "reproj_px": float(np.abs(pr.reshape(4, 2) - img).max())}
+    return out
 
 
 def make_detector(family):
@@ -56,7 +99,8 @@ def K_from(intr):
 
 
 class PaperFrame:
-    def __init__(self, layout=DEFAULT_LAYOUT, K=None, dist=None):
+    def __init__(self, layout=None, K=None, dist=None):
+        layout = layout or active_layout()
         self.layout_path = layout
         with open(layout, encoding="utf-8") as f:
             self.layout = json.load(f)
