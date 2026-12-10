@@ -308,6 +308,9 @@ class App:
         if pl["strokes"]:
             z_lo = min(p[2] for st in pl["strokes"] for p in st["robot"])
             self.arm.limits.z_min = min(self.arm.limits.z_min, z_lo - 0.5)
+        if pl.get("style") == "dots":
+            self.log(f"只點關鍵點 (測試):{len(pl['strokes'])} 條接縫共 {pl['n_dots']} 點 (端點、轉角、"
+                     f"每 ≤{ctx.settings.get('dot_spacing_mm', 20):.0f} mm 一點),每點垂直點下去,不拖")
         self.log(f"規劃 {len(pl['strokes'])} 筆,描繪 {pl['draw_mm']:.0f} mm、空中 {pl['travel_mm']:.0f} mm"
                  + (f";靠近高牆切掉 {pl['wall_cut_mm']:.0f} mm" if pl.get("wall_cut_mm") else "")
                  + (f";套用回饋 xy {pl['xy_offset']} z {pl['z_bias']:+.2f}" if (any(pl["xy_offset"]) or pl["z_bias"]) else ""))
@@ -330,7 +333,8 @@ class App:
                "h": round(s["h"], 1), "score": round(float(s.get("score", 0)), 2)} for s in det["seams"]]
         stp = [{"px": px([s["p0"], s["p1"]], s["h_high"]), "len": round(s["length_mm"], 1)} for s in det["steps"]]
         sk = [{"id": st["id"], "px": [px([p], h)[0] for p, h in zip(st["paper"], st["h"])], "len": st["length_mm"],
-               "kind": st["kind"]} for st in pl["strokes"]]
+               "kind": st["kind"], "dots": [px([d["paper"]], d["h"])[0] for d in st.get("dots", [])]}
+              for st in pl["strokes"]]
         tags = [np.asarray(v).round(1).tolist() for v in pf.tag_corner_pixels().values()]
         crop = _crop(pf, det["H"].shape)
         return {"groups": g, "seams": se, "steps": stp, "strokes": sk, "tags": tags, "crop": crop,
@@ -370,14 +374,29 @@ class App:
         strokes = [st for st in pl["strokes"] if st["id"] in done]
         if not strokes:
             return None
-        ck = ink_check(self.before.color, after.color, strokes, after.K)
-        self.result["check"] = ck
-        self.log(f"檢查:平均覆蓋 {ck['coverage'] * 100:.0f}%" +
-                 (f",筆跡整體偏移 (紙面) {ck['offset_paper']} mm" if ck["offset_paper"] else ""))
-        bad = [r["id"] for r in ck["strokes"] if r["coverage"] < 0.6]
-        if bad:
-            self.log(f"第 {', '.join(str(b + 1) for b in bad)} 條覆蓋不足 (筆沒碰到?壓太輕?)", "warn")
-        if ck["offset_paper"] and ctx.settings.get("use_feedback", True):
+        if pl.get("style") == "dots":
+            from .vision.dotcheck import check as dot_check
+            ck = dot_check(self.before.color, after.color, strokes, after.K)
+            self.result["check"] = ck
+            msg = f"檢查:找到 {ck['found']}/{ck['n']} 個點"
+            if ck.get("err_mean_mm") is not None:
+                msg += (f",落點誤差 平均 {ck['err_mean_mm']} / 最大 {ck['err_max_mm']} mm"
+                        f";垂直接縫 平均 {ck.get('lateral_mean_mm')} / 最大 {ck.get('lateral_max_mm')} mm"
+                        f";整體偏移 (紙面) {ck['offset_paper']} mm,扣掉整體偏移後的散布 {ck['spread_mm']} mm")
+            self.log(msg)
+            miss = [r for r in ck["dots"] if not r["found"]]
+            if miss:
+                self.log(f"{len(miss)} 個點沒找到 (筆沒碰到?或點在和筆同色的面上)", "warn")
+            self.view["dotcheck"] = self._dot_view(ck)
+        else:
+            ck = ink_check(self.before.color, after.color, strokes, after.K)
+            self.result["check"] = ck
+            self.log(f"檢查:平均覆蓋 {ck['coverage'] * 100:.0f}%" +
+                     (f",筆跡整體偏移 (紙面) {ck['offset_paper']} mm" if ck["offset_paper"] else ""))
+            bad = [r["id"] for r in ck["strokes"] if r["coverage"] < 0.6]
+            if bad:
+                self.log(f"第 {', '.join(str(b + 1) for b in bad)} 條覆蓋不足 (筆沒碰到?壓太輕?)", "warn")
+        if ck["offset_paper"] and ctx.settings.get("use_feedback", True) and                 (pl.get("style") != "dots" or ck["found"] >= 4):
             e = np.asarray(ck["offset_paper"])
             if 0.3 < np.linalg.norm(e) < 6.0:
                 cal = config.memory().get("calibration") or config.default_calibration()
@@ -387,6 +406,20 @@ class App:
                 self.log(f"記住 xy 修正 {d.round(2).tolist()} mm (手臂座標,下次自動套用)")
         self.publish("result", {"result": self.result, "view": self.view})
         return ck
+
+    def _dot_view(self, ck):
+        pf = self.pf
+        if pf is None:
+            return []
+        out = []
+        for r in ck["dots"]:
+            t = pf.paper_to_pix([r["target"]], r["h"])[0]
+            v = {"t": np.round(t, 1).tolist(), "found": r["found"]}
+            if r["found"]:
+                v["f"] = np.round(pf.paper_to_pix([r["paper"]], r["h"])[0], 1).tolist()
+                v["err"] = r["err_mm"]
+            out.append(v)
+        return out
 
     def _job_scan(self, ctx):
         self._scan(ctx)

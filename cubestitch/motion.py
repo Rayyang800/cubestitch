@@ -91,6 +91,30 @@ def touch(ctx, pose_contact, title, allow_skip=True, xy=False, approach=None, si
             raise Aborted("使用者中止")
 
 
+def _tap_stroke(ctx, st, z_fix, hop, k, n):
+    """只點關鍵點:每點都「空中水平移到正上方 -> 垂直點下去 -> 垂直抬起」,筆不在表面上拖,
+    所以方塊沒有黏住也不會被推動。兩點之間的空中高度 = 兩點中較高的接觸面 + hop。回傳點了幾點。"""
+    s, arm = ctx.settings, ctx.arm
+    prev_c = None
+    dots = st["dots"]
+    for i, d in enumerate(dots):
+        if ctx.stopped():
+            raise Stopped("使用者停止")
+        ctx.progress(k, n, f"第 {k + 1}/{n} 條 · 點 {i + 1}/{len(dots)}", stroke=st["id"])
+        p = d["robot"]
+        zc = d["z_contact"] + z_fix                    # 剛好碰到
+        zt = p[2] + z_fix                              # 再壓 dot_press_mm
+        z_air = max(zc, prev_c if prev_c is not None else zc) + hop
+        cur = arm.pose()
+        if cur[2] < z_air - 0.05:                      # 先垂直抬到夠高,才水平移動
+            arm.move(_with_z(cur, z_air), speed=s["speed_draw"], linear=True, poll=ctx.stopped)
+        arm.move([p[0], p[1], z_air] + list(p[3:]), speed=s["speed_travel"], linear=True, poll=ctx.stopped)
+        arm.move([p[0], p[1], zt] + list(p[3:]), speed=s["speed_draw"], linear=True, poll=ctx.stopped)
+        arm.move([p[0], p[1], zc + hop] + list(p[3:]), speed=s["speed_draw"], linear=True, poll=ctx.stopped)
+        prev_c = zc
+    return len(dots)
+
+
 def run_plan(ctx, plan, on_stroke=None):
     """回傳 {"done": [...], "skipped": [...], "failed": [...], "mode_used": ..., "z_fix": ...}。"""
     s, arm = ctx.settings, ctx.arm
@@ -127,6 +151,15 @@ def run_plan(ctx, plan, on_stroke=None):
                 ctx.log(f"下筆修正 {z_fix:+.2f} mm (之後的筆畫都套用)" if s["touch"] == "first" else
                         f"下筆修正 {z_fix:+.2f} mm")
             pts = [_with_z(p, p[2] + z_fix) for p in pts]
+            if plan.get("style") == "dots":
+                rep["mode_used"] = "dots"
+                rep.setdefault("dots", 0)
+                rep["dots"] += _tap_stroke(ctx, st, z_fix, plan.get("dot_hop_mm", 4.0), k, len(plan["strokes"]))
+                arm.move(_with_z(arm.pose(), z_safe), speed=s["speed_travel"], linear=True, poll=ctx.stopped)
+                rep["done"].append(st["id"])
+                if on_stroke:
+                    on_stroke(st)
+                continue
             arm.move(_with_z(pts[0], pts[0][2] + s["approach_mm"]), speed=s["speed_travel"], linear=True, poll=ctx.stopped)
             arm.move(pts[0], speed=s["speed_draw"], linear=True, poll=ctx.stopped)
             # ---- 描繪 ----

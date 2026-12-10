@@ -236,3 +236,16 @@ small { display: block; font-size: 11px; opacity: .75; }
 .xygrid { display: grid; grid-template-columns: repeat(3, 64px); gap: 6px; justify-content: center; align-items: center; }
 .xygrid button { background: var(--denim); color: #fff; border: 0; border-radius: 10px; padding: 10px 0; font-weight: 700; }
 .xygrid select { height: 38px; border-radius: 8px; text-align: center; }
+
+/* ---- 只點關鍵點 ---- */
+#styleSeg { margin-top: 10px; }
+#styleSeg button small { display: block; font-size: 11px; opacity: .7; }
+.stroke-path.dots { stroke-dasharray: 2 5; opacity: .55; }
+.key-dot { fill: #fff6d8; stroke: #e0a21b; stroke-width: 1.6; }
+.key-dot.done { fill: #e0a21b; }
+.ink-dot { fill: #1f5fd6; opacity: .9; }
+.dc-target { fill: none; stroke: #ffffff; stroke-width: 1.4; stroke-dasharray: 2 2; }
+.dc-target.miss { stroke: #ff4d4d; stroke-dasharray: none; stroke-width: 2; }
+.dc-found { fill: #2ee08a; stroke: #0b3d24; stroke-width: .8; }
+.dc-err { stroke: #2ee08a; stroke-width: 1.4; }
+.dc-label { font-size: 11px; fill: #2ee08a; paint-order: stroke; stroke: #0b1a2e; stroke-width: 3px; }

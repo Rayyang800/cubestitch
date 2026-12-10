@@ -32,6 +32,10 @@ DEFAULTS = {
     "look_close": True,             # 實機:先垂直下降近距離再量一次 (深度較準)
     "look_dz": 150.0,
     "use_feedback": True,           # 套用筆跡回饋學到的偏移
+    "draw_style": "line",           # line = 畫線;dots = 只點關鍵點 (測試:筆垂直點下去,不拖,方塊沒黏也不會被推動)
+    "dot_spacing_mm": 20.0,         # 點關鍵點:直線上最多每隔多少 mm 一點
+    "dot_press_mm": 0.3,            # 點關鍵點:碰到後再壓多少 (比畫線輕)
+    "dot_hop_mm": 4.0,              # 點關鍵點:兩點之間抬多高 (以兩點中較高的面為準)
     "draw_steps": False,            # 高低差邊也畫 (畫在較低那面)
     "calib_grid": [3, 3],
     "calib_press_mm": 0.3,

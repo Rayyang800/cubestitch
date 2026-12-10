@@ -287,7 +287,15 @@ def plan(det, cal, settings, mem=None):
             zc = mp.z_contact(p, h)
             R.append([float(rxy[0]), float(rxy[1]), float(zc - press)] + rot)
         L = sum(float(np.linalg.norm(b - a)) for a, b in zip(P, P[1:]))
-        strokes.append({"id": k, "seams": it["ids"], "kind": it["kind"], "group": it["group"],
+        dots = []
+        for q, h, kind in key_points(P, it["h"], float(settings.get("dot_spacing_mm", 20.0))):
+            rxy = mp.to_robot(q)
+            zc = mp.z_contact(q, h)
+            dots.append({"paper": q.round(2).tolist(), "h": round(h, 2), "kind": kind,
+                         "robot": [round(float(rxy[0]), 3), round(float(rxy[1]), 3),
+                                   round(float(zc - float(settings.get("dot_press_mm", 0.3))), 3)] + rot,
+                         "z_contact": round(float(zc), 3)})
+        strokes.append({"dots": dots, "id": k, "seams": it["ids"], "kind": it["kind"], "group": it["group"],
                         "paper": [p.round(2).tolist() for p in P], "h": [round(float(v), 2) for v in it["h"]],
                         "robot": [[round(v, 3) for v in r] for r in R], "length_mm": round(L, 1),
                         "z_contact": round(float(np.mean([r[2] for r in R]) + press), 3)})
@@ -298,9 +306,41 @@ def plan(det, cal, settings, mem=None):
         cur = np.asarray(s["robot"][-1][:2])
     return {"strokes": strokes, "z_safe": round(float(z_safe), 3), "home": list(home),
             "draw_mm": round(sum(s["length_mm"] for s in strokes), 1), "travel_mm": round(travel, 1),
+            "style": settings.get("draw_style", "line"), "n_dots": sum(len(s["dots"]) for s in strokes),
+            "dot_hop_mm": float(settings.get("dot_hop_mm", 4.0)),
             "xy_offset": [round(float(v), 3) for v in mp.off], "z_bias": round(mp.z_bias, 3), "press_mm": press,
             "z_paper": round(mp.z_touch, 3), "calibration": cal.get("source", ""),
             "wall_cut_mm": round(wall_cut, 1)}
+
+
+def key_points(P, H, spacing=20.0, merge=3.0):
+    """「只點關鍵點」的規則 (一條筆畫,紙面座標 P、每點高度 H):
+    1. 兩個端點 (已經過端點內縮、離高牆的處理,和畫線時下筆 / 抬筆的位置相同)
+    2. 每個轉角 (串接起來的折點)
+    3. 直線上平均插點,間距不超過 spacing mm (看得出整條線有沒有歪、有沒有轉一個角度)
+    4. 太近 (< merge mm) 的點合併
+    回傳 [(xy, h, kind)],kind = end / corner / mid。"""
+    P = [np.asarray(p, float) for p in P]
+    out = []
+    for i, (a, b) in enumerate(zip(P, P[1:])):
+        L = float(np.linalg.norm(b - a))
+        if i == 0:
+            out.append((a, float(H[0]), "end"))
+        n = max(1, int(math.ceil(L / max(spacing, 1.0)))) if L > 2 * merge else 1
+        for j in range(1, n):
+            t = j / n
+            out.append((a + (b - a) * t, float(H[i] + (H[i + 1] - H[i]) * t), "mid"))
+        out.append((b, float(H[i + 1]), "end" if i == len(P) - 2 else "corner"))
+    if len(P) == 1:
+        out.append((P[0], float(H[0]), "end"))
+    keep = []
+    for q in out:
+        if keep and np.linalg.norm(q[0] - keep[-1][0]) < merge:
+            if q[2] == "end":
+                keep[-1] = q
+            continue
+        keep.append(q)
+    return keep
 
 
 def densify(pts, step):

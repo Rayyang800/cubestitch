@@ -13,6 +13,8 @@ const FIELDS = [
   ["press_mm", "下筆再壓 mm", "number"], ["approach_mm", "下筆前停在上方 mm", "number"],
   ["clear_mm", "空中高度 = 最高面 + mm", "number"], ["end_trim_mm", "外緣端點內縮 mm", "number"],
   ["wall_clear_mm", "離高牆至少 mm (筆身)", "number"], ["draw_steps", "高低差邊也畫 (畫在低面)", "checkbox"],
+  ["dot_spacing_mm", "點關鍵點:直線上最多每隔 mm", "number"], ["dot_press_mm", "點關鍵點:碰到後再壓 mm", "number"],
+  ["dot_hop_mm", "點關鍵點:兩點之間抬高 mm", "number"],
   ["use_feedback", "套用筆跡回饋修正", "checkbox"], ["calib_shape", "校正記號", "select:x=叉叉 X,plus=十字 +"],
   ["calib_reuse_height", "校正沿用記憶的紙面高度 (背高度)", "checkbox"], ["calib_press_mm", "校正下筆再壓 mm", "number"],
   ["aruco_tag_mm", "ArUco 名目邊長 mm (掃描校正會量真的)", "number"],
@@ -75,6 +77,10 @@ function renderAll() {
   $$("#motionToggle button").forEach((b) => b.classList.toggle("on", b.dataset.v === st.motion));
   $$("#touchSeg button").forEach((b) => b.classList.toggle("on", b.dataset.v === st.touch));
   $$("#boardSeg button").forEach((b) => b.classList.toggle("on", b.dataset.v === st.board));
+  $$("#styleSeg button").forEach((b) => b.classList.toggle("on", b.dataset.v === st.draw_style));
+  $("#styleNote").textContent = st.draw_style === "dots"
+    ? `按縫合只點:端點、轉角、直線上每 ≤${st.dot_spacing_mm} mm 一點。每點垂直點下去再抬起,筆不在表面拖,方塊沒黏也不會被推動;點完量每點落在哪。`
+    : "";
   $("#boardNote").textContent = st.board === "aruco"
     ? "灰綠板面、四角 ArUco 5×5 (ID 1~4)。用「掃描校正」:手臂平移掃過板子,你只要把筆尖對準一個 tag 角。"
     : "白色護貝紙、四角 AprilTag 36h11。用「叉叉校正」。";
@@ -175,15 +181,31 @@ function renderOverlay() {
     }
     if (layerOn("strokes") && v.strokes.length) {
       let prev = null;
+      const dotsMode = S && S.result && S.result.plan && S.result.plan.style === "dots";
       v.strokes.forEach((s, i) => {
         const p = sc(s.px);
         if (prev) el("line", { x1: prev[0], y1: prev[1], x2: p[0][0], y2: p[0][1], class: "travel" }, g);
         const done = doneStrokes.has(s.id);
-        el("polyline", { points: pts(p), class: "stroke-path" + (done ? " done" : ""), "data-sid": s.id }, g);
+        el("polyline", { points: pts(p), class: "stroke-path" + (dotsMode ? " dots" : "") + (done ? " done" : ""), "data-sid": s.id }, g);
+        if (dotsMode) for (const d of sc(s.dots || [])) el("circle", { cx: d[0], cy: d[1], r: 3.2, class: "key-dot" + (done ? " done" : "") }, g);
         el("circle", { cx: p[0][0], cy: p[0][1], r: 9, class: "stroke-dot" + (done ? " done" : "") }, g);
         el("text", { x: p[0][0], y: p[0][1], class: "stroke-num" }, g).textContent = i + 1;
         prev = p[p.length - 1];
       });
+    }
+  }
+  if (v && v.dotcheck && v.dotcheck.length) {
+    const g2 = el("g", { class: "dotcheck" }, svg);
+    const sc = (a) => a.map((p) => [p[0] * k0, p[1] * k0]);
+    for (const d of v.dotcheck) {
+      const t = sc([d.t])[0];
+      el("circle", { cx: t[0], cy: t[1], r: 6, class: "dc-target" + (d.found ? "" : " miss") }, g2);
+      if (d.found) {
+        const f = sc([d.f])[0];
+        el("line", { x1: t[0], y1: t[1], x2: f[0], y2: f[1], class: "dc-err" }, g2);
+        el("circle", { cx: f[0], cy: f[1], r: 2.4, class: "dc-found" }, g2);
+        el("text", { x: f[0] + 7, y: f[1] - 6, class: "dc-label" }, g2).textContent = d.err.toFixed(1);
+      }
     }
   }
   el("g", { id: "trail" }, svg);
@@ -237,7 +259,10 @@ function drawTrail() {
   if (!g) return;
   g.innerHTML = "";
   if (!layerOn("needle")) return;
-  for (const seg of trail) if (seg.length > 1) el("polyline", { points: pts(seg), class: "ink-trail" }, g);
+  for (const seg of trail) {
+    if (seg.length > 1) el("polyline", { points: pts(seg), class: "ink-trail" }, g);
+    else if (seg.length === 1) el("circle", { cx: seg[0][0], cy: seg[0][1], r: 2.6, class: "ink-dot" }, g);   // 點關鍵點:點一下
+  }
 }
 
 function tick(t) {
@@ -248,7 +273,7 @@ function tick(t) {
     for (const key of ["x", "y", "x0", "y0"]) shown[key] += (target[key] - shown[key]) * a;
     shown.down = target.down;
     if (target.down) {
-      if (!curSeg) { curSeg = [[target.x, target.y]]; trail.push(curSeg); }
+      if (!curSeg) { curSeg = [[target.x, target.y]]; trail.push(curSeg); drawTrail(); }
       const last = curSeg[curSeg.length - 1];
       if (Math.hypot(shown.x - last[0], shown.y - last[1]) > 0.6) { curSeg.push([shown.x, shown.y]); drawTrail(); }
     } else curSeg = null;
@@ -290,7 +315,15 @@ function renderStats() {
   let h = `<h3>本次</h3>頂面平台 <b>${d.groups.length}</b> · 接縫 <b>${d.seams.length}</b> · 高低差 <b>${d.steps.length}</b><br>` +
     `筆畫 <b>${p.strokes.length}</b> · 描繪 <b>${p.draw_mm}</b> mm · 空中 <b>${p.travel_mm}</b> mm`;
   if (p.wall_cut_mm) h += `<br>靠近高牆略過 <b>${p.wall_cut_mm}</b> mm`;
-  if (r.report) h += `<br>畫完 <b>${r.report.done.length}</b> 條 (${r.report.mode_used === "continuous" ? "連續" : "逐點"})` +
+  if (r.check && r.check.kind === "dots") {
+    h += `<br>點了 <b>${r.check.n}</b> 點,找到 <b>${r.check.found}</b>`;
+    if (r.check.err_mean_mm != null) h += `<br>落點誤差 平均 <b>${r.check.err_mean_mm}</b> / 最大 ${r.check.err_max_mm} mm` +
+      `<br>垂直接縫 平均 <b>${r.check.lateral_mean_mm}</b> / 最大 ${r.check.lateral_max_mm} mm` +
+      `<br>整體偏移 ${r.check.offset_paper.map((v) => v.toFixed(2)).join(", ")} mm · 散布 ${r.check.spread_mm} mm`;
+    box.innerHTML = h;
+    return;
+  }
+  if (r.report) h += `<br>畫完 <b>${r.report.done.length}</b> 條 (${r.report.mode_used === "continuous" ? "連續" : r.report.mode_used === "dots" ? "點關鍵點" : "逐點"})` +
     (r.report.z_fix ? ` · 下筆修正 <b>${r.report.z_fix > 0 ? "+" : ""}${r.report.z_fix}</b> mm` : "");
   if (r.check) h += `<br>筆跡覆蓋 <b>${Math.round(r.check.coverage * 100)}%</b>` +
     (r.check.offset_paper ? ` · 偏移 <b>${r.check.offset_paper.map((v) => v.toFixed(2)).join(", ")}</b> mm` : "");
@@ -382,6 +415,7 @@ function bind() {
     if (confirm("掃描校正 (不畫記號):手臂會在板子上方平移拍約 10 張,接著請你把筆尖對準一個 tag 的外角、降到剛好碰到。筆夾好了嗎?")) run("calibrate_scan");
   };
   $$("#boardSeg button").forEach((b) => (b.onclick = () => api("/api/settings", { board: b.dataset.v })));
+  $$("#styleSeg button").forEach((b) => (b.onclick = () => api("/api/settings", { draw_style: b.dataset.v })));
   $$("#xyPad button").forEach((b) => (b.onclick = () => nudgeXY(+(b.dataset.dx || 0), +(b.dataset.dy || 0))));
   $("#checkBtn").onclick = () => run("check");
   $("#stopBtn").onclick = async () => { await api("/api/stop", {}); setTimeout(() => { if (!busy) run("home"); }, 400); };
