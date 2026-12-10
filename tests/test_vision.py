@@ -8,6 +8,7 @@ import pytest
 
 from cubestitch.sim import evaluate as E
 from cubestitch.sim import scene as S
+from cubestitch.sim.render import far_bias
 from cubestitch.snapshot import load
 from cubestitch.vision import cubes
 from cubestitch.vision.marks import find_marks, fit_affine
@@ -23,7 +24,8 @@ def test_sim_seams(name):
     assert r["found"] == r["gt"]
     for m in r["matches"]:
         assert m["offset"] < 2.0
-        assert abs(m["h_err"]) < 2.0
+        # home (相機離紙 ~506 mm) 的高度含模擬的遠距離偏差 (依 Delta_Arm 實測會量矮);縫合時近拍重量 (test_closeup)
+        assert abs(m["h_err"] + far_bias(506.0)) < 1.0
 
 
 def test_real_cube_snapshot():

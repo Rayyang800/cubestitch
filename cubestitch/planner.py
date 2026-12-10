@@ -259,7 +259,10 @@ def plan(det, cal, settings, mem=None):
     mem = mem or {}
     use_fb = settings.get("use_feedback", True)
     off = _median_vec(mem.get("xy_offset", []), "d") if use_fb else None
-    zb = _median_vec(mem.get("height_bias", []), "dz") if use_fb else None
+    # 下筆高度回饋只用「同一種量高度方式」記下的:home 直接量 vs 近拍重量差 ~1.7 mm (遠距離偏差)
+    close = bool(det.get("close_look"))
+    hb = [r for r in mem.get("height_bias", []) if bool(r.get("close", False)) == close]
+    zb = _median_vec(hb, "dz") if use_fb else None
     mp = Mapping(cal, off if off is not None else (0, 0), float(zb) if zb is not None else 0.0)
     segs = _segments(det, settings.get("draw_steps", False))
     segs = _merge_collinear(segs)
@@ -306,7 +309,7 @@ def plan(det, cal, settings, mem=None):
         cur = np.asarray(s["robot"][-1][:2])
     return {"strokes": strokes, "z_safe": round(float(z_safe), 3), "home": list(home),
             "draw_mm": round(sum(s["length_mm"] for s in strokes), 1), "travel_mm": round(travel, 1),
-            "style": settings.get("draw_style", "line"), "n_dots": sum(len(s["dots"]) for s in strokes),
+            "style": settings.get("draw_style", "line"), "close_look": close, "n_dots": sum(len(s["dots"]) for s in strokes),
             "dot_hop_mm": float(settings.get("dot_hop_mm", 4.0)),
             "xy_offset": [round(float(v), 3) for v in mp.off], "z_bias": round(mp.z_bias, 3), "press_mm": press,
             "z_paper": round(mp.z_touch, 3), "calibration": cal.get("source", ""),

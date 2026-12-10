@@ -297,6 +297,8 @@ class App:
         det = cubes.detect(snap.color, snap.depth_mm, snap.K)
         self.pf = det["pf"]
         summ = cubes.summary(det)
+        if s.get("look_close", True) and det["groups"]:
+            summ = self._look_close(ctx, det, summ)
         self.log(f"找到 {len(det['groups'])} 個頂面平台、{len(det['seams'])} 條接縫、{len(det['steps'])} 條高低差邊 "
                  f"({time.time() - t0:.1f} s)。方塊邊長估計 {det['cube_mm']:.0f} mm")
         ctx.stage("plan")
@@ -321,6 +323,39 @@ class App:
             json.dump(self.result, f, ensure_ascii=False, indent=1, default=_jd)
         self.publish("result", {"result": self.result, "view": self.view})
         return pl
+
+    def _look_close(self, ctx, det, summ):
+        """垂直下降 look_dz 近拍,重量每個頂面平台的高度 (遠距離深度有固定偏差,近一點才準)。"""
+        from .vision.closeup import frame_for_close, remeasure
+        s = ctx.settings
+        home = list(s["home"])
+        cal = config.memory().get("calibration") or config.default_calibration()
+        mp = Mapping(cal)
+        hmax = max([float(g["level"]) for g in summ["groups"]] + [0.0])
+        dz = float(s.get("look_dz", 150.0))
+        room = home[2] - (mp.z_touch + hmax + 40.0)          # 筆尖要比最高的面高 40 mm 以上
+        if room < dz:
+            dz = room
+        if dz < 40.0:
+            self.log(f"近拍略過:方塊太高 ({hmax:.0f} mm),下降空間不夠", "warn")
+            return summ
+        ctx.stage("photo")
+        self.arm.move(home[:2] + [home[2] - dz] + home[3:], speed=s["speed_travel"], linear=True, poll=ctx.stopped)
+        close = ctx.grab("close", show=False)
+        lift_home(ctx)
+        k = float(np.sqrt(abs(np.linalg.det(np.asarray(cal["A"], float)))))      # 紙面單位 -> mm
+        pf_c = frame_for_close(det["pf"], close, [0.0, 0.0, dz / k])
+        try:
+            summ2, rep = remeasure(summ, close, pf_c)
+        except RuntimeError as e:
+            self.log(f"近拍量不到 ({e}),用 home 的高度", "warn")
+            return summ
+        parts = [f"#{g['id']} {g['home_mm']:.1f}→{g['close_mm']:.1f}" if g.get("used") else
+                 f"#{g['id']} {g['home_mm']:.1f} (沒改:{g.get('why', '')})" for g in rep["groups"]]
+        self.log(f"近拍 (下降 {dz:.0f} mm,相機離紙 {rep['cam_to_plane_mm']:.0f} mm,"
+                 f"{'看到四個 tag' if rep['frame'] == 'detected' else '用手臂下降量推算座標'}) 重量高度:" + "、".join(parts) + " mm")
+        summ2["close_look"] = rep
+        return summ2
 
     def _geometry(self, det, pl):
         pf = det["pf"]
@@ -360,7 +395,8 @@ class App:
         self.log(f"畫完 {len(rep['done'])} 條" + (f",跳過 {len(rep['skipped'])}" if rep["skipped"] else "")
                  + (f",失敗 {len(rep['failed'])}" if rep["failed"] else "") + f"(方式:{rep['mode_used']})")
         if rep["touched"]:
-            config.add_feedback("height_bias", {"dz": round(pl["z_bias"] + rep["z_fix"], 3)})
+            config.add_feedback("height_bias", {"dz": round(pl["z_bias"] + rep["z_fix"], 3),
+                                                "close": bool(pl.get("close_look"))})
             self.log(f"記住下筆高度修正 {pl['z_bias'] + rep['z_fix']:+.2f} mm (下次自動套用)")
         return rep
 
@@ -496,11 +532,12 @@ class Ctx:
     def set_zfix(self, dz):
         self.app.z_fix_live = float(dz)
 
-    def grab(self, name):
+    def grab(self, name, show=True):
         snap = self.app.cam.grab()
         if self.app.run_dir:
             snap.save(os.path.join(self.app.run_dir, name))
-        self.app.set_image("photo", snap.color)
+        if show:                         # 近拍不換畫面 (網頁的疊圖是 home 照片的像素座標)
+            self.app.set_image("photo", snap.color)
         return snap
 
     def image(self, name, bgr):

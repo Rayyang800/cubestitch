@@ -254,7 +254,7 @@ def run(ctx):
         for k, v in tags.items():                    # 深度 vs PnP 距離:第二種量 tag 比例的方法
             dd = _depth_at(sn.depth_mm, v["px"].mean(0))
             if dd:
-                dratio.append(dd / float(v["X"].mean(0)[2]))
+                dratio.append((d[2], dd / float(v["X"].mean(0)[2])))
         a = sn.meta.get("imu_accel") if isinstance(sn.meta, dict) else None
         if a is not None:
             imus.append(a)
@@ -271,7 +271,11 @@ def run(ctx):
     M = sc * R
     res = fit["res"]
     rms = float(np.sqrt(np.mean(res ** 2)))
-    d_scale = float(np.median(dratio)) if dratio else None
+    # 深度只拿最低 (最近) 的那幾個姿態:Delta_Arm 實測遠距離深度有固定偏差,近一點才準。
+    # 高度不靠深度 (碰點 + 光束法的幾何),深度在掃描校正裡只是交叉檢查,所以不必像縫合那樣再下降 150 mm。
+    zmin = min((z for z, _ in dratio), default=0.0)
+    near = [r for z, r in dratio if z <= zmin + 1.0]
+    d_scale = float(np.median(near)) if near else None
     ctx.log(f"掃描 {len(obs)} 個姿態:擬合殘差 rms {rms:.2f} mm (最大 {res.max():.2f});"
             f"tag 實際比例 (手臂位移) {sc:.4f}" + (f"、(深度) {d_scale:.4f}" if d_scale else "")
             + (f";IMU 和手臂 z 軸夾角 {fit['imu_deg_free']:.2f}°" if "imu_deg_free" in fit else ""))

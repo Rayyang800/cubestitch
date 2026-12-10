@@ -29,7 +29,7 @@ DEFAULTS = {
     "clear_mm": 40.0,               # 空中移動高度 = 最高頂面 + clear
     "end_trim_mm": 1.5,
     "wall_clear_mm": 9.0,           # 筆畫離比它高的方塊 (牆) 至少這麼遠 (白板筆筆身半徑 + 餘裕)             # 接到外緣的端點內縮 (筆不要掉出頂面)
-    "look_close": True,             # 實機:先垂直下降近距離再量一次 (深度較準)
+    "look_close": True,             # 找完縫後垂直下降 look_dz 近拍,重量每個頂面的高度 (遠距離深度有固定偏差)
     "look_dz": 150.0,
     "use_feedback": True,           # 套用筆跡回饋學到的偏移
     "draw_style": "line",           # line = 畫線;dots = 只點關鍵點 (測試:筆垂直點下去,不拖,方塊沒黏也不會被推動)

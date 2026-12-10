@@ -281,7 +281,8 @@ class SimCamera:
             p = np.asarray(self.arm_pose_fn()[:3], float)
             d = p - np.asarray(self.home[:3], float)
             dxy = np.linalg.solve(self.world.A, d[:2])          # 手臂位移 -> 紙面位移
-            off = np.array([dxy[0], dxy[1], -d[2]])              # 紙面 z 朝下 (相機在 z<0)
+            k = float(np.sqrt(abs(np.linalg.det(self.world.A))))   # 紙面單位 -> mm (護貝紙印刷比例)
+            off = np.array([dxy[0], dxy[1], -d[2] / k])          # 紙面 z 朝下 (相機在 z<0)
         self.n += 1
         kw = {}
         if self.world.cam is not None:

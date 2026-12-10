@@ -25,6 +25,13 @@ BEVEL = 1.0                         # 方塊邊緣圓角半徑 (mm)
 DEPTH_BLUR_PX = 5.0                 # 深度邊緣模糊 (像素,仿實機)
 
 
+def far_bias(dist_mm):
+    """遠距離把「高出紙面的東西」量矮的固定偏差 (mm)。依 Delta_Arm 實測 (PROJECT_SPEC #20、depth_closeup):
+    5 mm 板在 ~520 mm 量成 3.2 (少 1.8)、在 ~370 mm 量成 4.89 (少 0.1)。重拍很穩 (±0.05~0.08),是偏差不是雜訊。
+    這裡假設偏差隨距離線性增加、高於 5 mm 的東西少一樣多 (實機只量過 5 mm 板,這是推測)。"""
+    return 1.8 * float(np.clip((dist_mm - 365.0) / 155.0, 0.0, 1.6))
+
+
 def load_camera(path=CAM_FILE):
     with open(path, encoding="utf-8") as f:
         c = json.load(f)
@@ -132,7 +139,8 @@ def _ink_canvases(scene, box, ppm):
     return out
 
 
-def render(scene, cam=None, cam_offset=(0.0, 0.0, 0.0), layout=DEFAULT_LAYOUT, noise=True, seed=0, scale=1.0):
+def render(scene, cam=None, cam_offset=(0.0, 0.0, 0.0), layout=DEFAULT_LAYOUT, noise=True, seed=0, scale=1.0,
+           bias=True):
     cam = cam or load_camera()
     K = cam["K"]
     W, H = int(K["width"] * scale), int(K["height"] * scale)
@@ -247,6 +255,10 @@ def render(scene, cam=None, cam_offset=(0.0, 0.0, 0.0), layout=DEFAULT_LAYOUT, n
             zfrac = np.clip((-P[..., 2] - c["z0"]) / max(c["h"], 1e-6), 0, 1)   # 越靠底越暗 (縫裡的陰影)
             img[m_side] = base * (f[m_side] * (0.55 + 0.45 * zfrac[m_side]))[:, None]
 
+    if noise and bias:
+        hgt = np.clip(-P[..., 2], 0, None)
+        raised = np.isfinite(depth) & (hgt > 0.3)
+        depth = np.where(raised, depth + far_bias(-C[2]) * np.minimum(1.0, hgt / 5.0), depth)
     img = np.clip(img, 0, 255)
     if noise:
         img = cv2.GaussianBlur(img, (0, 0), 0.7)

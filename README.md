@@ -6,7 +6,8 @@
 ![介面](docs/ui.jpg)
 
 - **一鍵縫合**:拍照 → 找縫 → 規劃 → 描繪 → 再拍照檢查 → 把偏差記起來下次自動修正
-- **現場量高度**:不用事先知道方塊多高,深度相機量 (每個頂面平台分開量)
+- **現場量高度**:不用事先知道方塊多高,深度相機量 (每個頂面平台分開量)。
+  home 找完縫後**垂直下降 150 mm 近拍重量高度**:Delta_Arm 實測遠距離會把高度量矮 (5 mm 板量成 3.2),近一點才準
 - **兩種描繪方式 (網頁切換)**:「一氣呵成」= 控制器連續 (RL 程式 MovL + PASS);「一針一線」= 逐點 MovL。連續不能用時自動退回逐點
 - **叉叉校正,任何顏色的筆**:手臂畫 3×3 個 X,用前後照片的 Lab 色差找記號 (不必是深色筆),仿射擬合 紙面 → 手臂。
   可「背高度」:記住紙面接觸高度,之後校正不用人工找高度
@@ -73,10 +74,11 @@ python -m cubestitch --real     # 實機
 ## 測試與驗證
 
 ```powershell
-python -m pytest                                   # 24 個測試,約 2 分鐘
+python -m pytest                                   # 29 個測試,約 3 分鐘
 python -m cubestitch.sim.evaluate --random 30      # 接縫偵測準確度 (numpy 渲染)
 python -m cubestitch.sim.evaluate --snapshots data\isaac --blur   # Isaac 渲染的照片
-python tools/depth_stability.py --all <Delta_Arm>\DRV-Modbusuns   # 實機深度在同一位置重拍的浮動
+python tools/depth_stability.py --all <Delta_Arm>\DRV-Modbus
+uns   # 實機深度在同一位置重拍的浮動
 ```
 
 Isaac Sim 渲染 (需要 Isaac Sim 6.x 的 Python,另外的環境):
@@ -99,7 +101,7 @@ $env:OMNI_KIT_ACCEPT_EULA="YES"
 
 **深度穩定度 (Delta_Arm 實機紀錄)**:同一位置重拍 (每張 15 幀中位數),紙面每個像素差 中位數 ~0.5 mm、95% ~1.5 mm,
 但一整塊頂面的高度差只有 0.05~0.2 mm;同一個 5 mm 板量 3 次 3.20 ± 0.08 mm (home,520 mm) vs 4.89 ± 0.05 mm (下降 150 mm)。
-也就是說:浮動很小,主要誤差是遠距離的**固定偏差**,多拍幾幀不會改善,靠近一點 (換視角) 才會。
+也就是說:浮動很小,主要誤差是遠距離的**固定偏差**,多拍幾幀不會改善,靠近一點 (換視角) 才會 → 縫合時會下降近拍重量高度。
 
 **還沒在實機上跑過** (手臂、相機、控制器連續模式都只在模擬測過)。
 
