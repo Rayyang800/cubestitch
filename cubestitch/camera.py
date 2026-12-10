@@ -31,20 +31,32 @@ class RealSenseCamera:
         import pyrealsense2 as rs
         w, h, fps = self.size
         pipe = rs.pipeline()
-        cfg = rs.config()
-        cfg.enable_stream(rs.stream.color, w, h, rs.format.bgr8, fps)
-        cfg.enable_stream(rs.stream.depth, w, h, rs.format.z16, fps)
-        self.has_imu = False
-        try:                                  # D435i 有 IMU:加速度計 = 重力方向 (掃描校正用來檢查相機姿態)
-            cfg.enable_stream(rs.stream.accel)
-            prof = pipe.start(cfg)
-            self.has_imu = True
-        except Exception:      # noqa: BLE001
-            cfg = rs.config()
-            cfg.enable_stream(rs.stream.color, w, h, rs.format.bgr8, fps)
-            cfg.enable_stream(rs.stream.depth, w, h, rs.format.z16, fps)
-            prof = pipe.start(cfg)
+        prof, err = None, None
+        # 接在 USB 2 時 1280x720 深度最高只有 6 fps,30 fps 會 "Couldn't resolve requests" -> 自動降到 6 fps。
+        # 只是拍照慢一點 (每張約 2.5 秒);最好還是接 USB 3 (藍色孔 + 支援 USB 3 的線)。
+        for f in dict.fromkeys((fps, 6)):
+            for imu in (True, False):         # D435i 有 IMU:加速度計 = 重力方向 (掃描校正用來檢查相機姿態)
+                cfg = rs.config()
+                cfg.enable_stream(rs.stream.color, w, h, rs.format.bgr8, f)
+                cfg.enable_stream(rs.stream.depth, w, h, rs.format.z16, f)
+                if imu:
+                    cfg.enable_stream(rs.stream.accel)
+                try:
+                    prof = pipe.start(cfg)
+                except RuntimeError as e:
+                    err = e
+                    continue
+                self.has_imu, self.fps = imu, f
+                break
+            if prof is not None:
+                break
+        if prof is None:
+            raise RuntimeError(f"RealSense 開不起來 ({w}x{h}): {err}")
         dev = prof.get_device()
+        self.usb = dev.get_info(rs.camera_info.usb_type_descriptor) \
+            if dev.supports(rs.camera_info.usb_type_descriptor) else "?"
+        if self.fps != fps:
+            print(f"[camera] RealSense 接在 USB {self.usb}:{w}x{h} 只能 {self.fps} fps (要 {fps} fps 請接 USB 3)")
         ds = dev.first_depth_sensor()
         try:                                  # 深度單位 0.1 mm (Delta_Arm 實測比預設 1 mm 穩)
             ds.set_option(rs.option.depth_units, 0.0001)
@@ -89,7 +101,8 @@ class RealSenseCamera:
         with np.errstate(all="ignore"):
             depth = np.nanmedian(S, axis=0)
         depth = np.nan_to_num(depth, nan=0.0).astype(np.float32)
-        meta = {"source": "realsense", "n_depth": len(stack), "time": time.strftime("%Y-%m-%dT%H:%M:%S")}
+        meta = {"source": "realsense", "n_depth": len(stack), "time": time.strftime("%Y-%m-%dT%H:%M:%S"),
+                "fps": self.fps, "usb": self.usb}
         if acc:
             meta["imu_accel"] = np.median(np.asarray(acc), 0).tolist()     # m/s^2,相機座標 (靜止時 = 往上的方向)
         return Snapshot(color, depth, self.K, meta)

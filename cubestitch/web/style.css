@@ -202,7 +202,7 @@ small { display: block; font-size: 11px; opacity: .75; }
 .readout { font-size: 14px; line-height: 1.8; }
 .readout b { font-size: 26px; font-variant-numeric: tabular-nums; }
 .simgap { color: #8b5a2b; font-size: 12px; }
-.nudges { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin: 16px 0 8px; }
+.nudges { display: grid; grid-template-columns: repeat(6, 1fr); gap: 8px; margin: 16px 0 8px; }
 .nudges button { background: var(--denim); color: #fff; border: 0; border-radius: 10px; padding: 12px 0; font-weight: 700; }
 
 /* ---------- 抽屜 ---------- */
@@ -249,3 +249,20 @@ small { display: block; font-size: 11px; opacity: .75; }
 .dc-found { fill: #2ee08a; stroke: #0b3d24; stroke-width: .8; }
 .dc-err { stroke: #2ee08a; stroke-width: 1.4; }
 .dc-label { font-size: 11px; fill: #2ee08a; paint-order: stroke; stroke: #0b1a2e; stroke-width: 3px; }
+
+/* ---- 夾筆 ---- */
+.pentext { white-space: pre-line; line-height: 1.7; font-size: 14px; margin: 0 0 8px; }
+.pencount { font-size: 72px; font-weight: 800; text-align: center; color: var(--red); line-height: 1.1; margin: 4px 0 8px; }
+.pencount[hidden] { display: none; }
+.pencard h3, .pencard .note { grid-column: 1 / -1; margin: 0; }
+.pencard #penStatus { font-size: 13px; color: var(--chalk); }
+.pencard #penStatus.warn { color: var(--thread-2); }
+
+/* ---- 下筆對話框:提示圖、限制說明 ---- */
+#touchModal .dial { width: min(560px, 94vw); max-height: 94vh; overflow: auto; }
+.timg { display: block; width: 100%; border-radius: 10px; margin: 0 0 10px; }
+.timg[hidden] { display: none; }
+.limitbox { background: #ffe9c7; border: 1px solid var(--thread); border-radius: 10px; padding: 8px 12px; margin: 0 0 8px; font-size: 13px; }
+.limitbox[hidden] { display: none; }
+.limitbox p { margin: 0 0 6px; line-height: 1.6; }
+.limitbox button[hidden] { display: none; }

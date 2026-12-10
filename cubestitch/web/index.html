@@ -81,6 +81,14 @@
       <p class="note" id="boardNote"></p>
     </div>
 
+    <div class="card tools pencard">
+      <h3>筆</h3>
+      <p class="note" id="penStatus"></p>
+      <button id="penBtn">✋ 夾筆<small>開始:張開 → 放筆 → 夾緊</small></button>
+      <button id="releaseBtn">🖐 放開筆<small>收尾:回家 → 放開</small></button>
+      <p class="note">流程:✋ 夾筆 → 校正 → 縫合 → 🖐 放開筆</p>
+    </div>
+
     <div class="card tools">
       <button id="scanBtn">👁 看一看<small>只拍照規劃</small></button>
       <button id="drawBtn">🧵 照計畫畫<small>用上次的規劃</small></button>
@@ -102,9 +110,19 @@
 
 <button class="stop" id="stopBtn">■ 停 · 抬筆回家</button>
 
+<div class="modal" id="penModal" hidden>
+  <div class="dial">
+    <h2 id="penTitle"></h2>
+    <div class="pencount" id="penCount" hidden></div>
+    <p class="pentext" id="penText"></p>
+    <div class="row end" id="penBtns"></div>
+  </div>
+</div>
+
 <div class="modal" id="touchModal" hidden>
   <div class="dial">
     <h2 id="touchTitle">把筆降到剛好碰到</h2>
+    <img class="timg" id="tImg" hidden alt="要對準的 tag 角 (紅圈) 和手臂 +X / +Y 方向">
     <div class="gauge">
       <div class="scale" id="gaugeScale"><div class="pen" id="gaugePen"></div><div class="surf"></div></div>
       <div class="readout">
@@ -116,20 +134,24 @@
       <div class="xyhint" id="tXY"></div>
       <div class="xygrid">
         <span></span><button data-dy="1">+Y</button><span></span>
-        <button data-dx="-1">−X</button><select id="xyStep" aria-label="水平步距 mm"><option value="0.2">0.2</option><option value="1" selected>1</option><option value="3">3</option></select><button data-dx="1">+X</button>
+        <button data-dx="-1">−X</button><select id="xyStep" aria-label="水平步距 mm"><option value="0.2">0.2</option><option value="1" selected>1</option><option value="3">3</option><option value="10">10</option></select><button data-dx="1">+X</button>
         <span></span><button data-dy="-1">−Y</button><span></span>
       </div>
-      <p class="note">手臂座標的 X / Y (mm)。先在空中對準 tag 外角,再往下;碰到之後不要水平移動。鍵盤 W A S D。</p>
+      <p class="note">手臂座標的 X / Y (mm),方向看圖上的箭頭。差很多時步距選 10。先在空中對準紅圈,再往下;碰到之後不要水平移動。鍵盤 W A S D。</p>
     </div>
     <div class="nudges">
-      <button data-dz="1">▲ 1</button><button data-dz="0.2">▲ 0.2</button>
-      <button data-dz="-0.2">▼ 0.2</button><button data-dz="-1">▼ 1</button>
+      <button data-dz="5">▲ 5</button><button data-dz="1">▲ 1</button><button data-dz="0.2">▲ 0.2</button>
+      <button data-dz="-0.2">▼ 0.2</button><button data-dz="-1">▼ 1</button><button data-dz="-5">▼ 5</button>
+    </div>
+    <div class="limitbox" id="tLimit" hidden>
+      <p id="tLimitText"></p>
+      <button class="primary" id="tExtend" hidden></button>
     </div>
     <div class="row end">
       <button class="ghost" id="tSkip">跳過這條</button>
       <button class="primary" id="tOk">剛好碰到 ✓</button>
     </div>
-    <p class="note">鍵盤:↑ / ↓ 0.2 mm,Shift+↑ / ↓ 1 mm,Enter 確定,Esc 停止</p>
+    <p class="note">鍵盤:↑ / ↓ 0.2 mm,Shift+↑ / ↓ 1 mm,PageUp / PageDown 5 mm,Enter 確定,Esc 停止。離紙還遠時用 5,快碰到時改 0.2</p>
   </div>
 </div>
 

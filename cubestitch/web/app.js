@@ -4,8 +4,8 @@ const $ = (s) => document.querySelector(s);
 const $$ = (s) => Array.from(document.querySelectorAll(s));
 const SVGNS = "http://www.w3.org/2000/svg";
 
-const JOB_NAMES = { stitch: "縫合", scan: "看一看", draw: "照計畫畫", calibrate: "叉叉校正", calibrate_scan: "掃描校正", home: "回家", check: "檢查筆跡" };
-const STAGE_NAMES = { scan: "掃描", photo: "拍照", seams: "找縫", plan: "規劃", draw: "描繪", check: "檢查", touch: "對高度", measure: "量記號", home: "回家" };
+const JOB_NAMES = { stitch: "縫合", scan: "看一看", draw: "照計畫畫", calibrate: "叉叉校正", calibrate_scan: "掃描校正", home: "回家", check: "檢查筆跡", pen: "夾筆", release: "放開筆" };
+const STAGE_NAMES = { scan: "掃描", photo: "拍照", seams: "找縫", plan: "規劃", draw: "描繪", check: "檢查", touch: "對高度", measure: "量記號", home: "回家", open: "張開", close: "夾緊" };
 const PRESETS = { photo_l: "照片 L 形", row3: "一排三個", tower: "疊高塔", grid2x2: "2×2", rotated: "斜放", steps: "高低差", random: "隨機" };
 const FIELDS = [
   ["speed_travel", "空中移動速度 %", "number"], ["speed_draw", "描繪速度 %", "number"],
@@ -60,7 +60,7 @@ function connect() {
       case "job_end": if (S) S.job = null; renderJob(); markNowStroke(); toast(d.ok ? `完成 (${d.dt} s)` : "結束 (看紀錄)", !d.ok); break;
       case "prompt": prompt = d; renderPrompt(); break;
       case "pose": case "arm": if (d && (d.pose || d.robot)) onPose(d.pose || d); break;
-      case "image": imgVer++; loadPhoto(); break;
+      case "image": if (d.name !== "touch_target") { imgVer++; loadPhoto(); } break;   // 提示圖只在對話框裡顯示
       case "result": if (S) { S.result = d.result; S.view = d.view; } renderOverlay(); renderStats(); break;
       case "stroke_done": doneStrokes.add(d.id); renderOverlay(); break;
       case "view": if (S) S.view = d; renderOverlay(); break;
@@ -99,6 +99,8 @@ function renderAll() {
   const ct = $("#calTag");
   if (S.calibrated) { ct.textContent = `已校正 · rms ${cal.rms_mm} mm`; ct.className = "tag ok"; }
   else { ct.textContent = "未校正 (用匯入的換算)"; ct.className = "tag warn"; }
+  if (S.pen_stale) { ct.textContent = "換過筆 · 要重做校正"; ct.className = "tag warn"; }
+  renderPen();
   $("#log").innerHTML = ""; (S.logs || []).forEach(addLog);
   prompt = S.prompt; renderPrompt();
   if (S.pose) onPose(S.pose);
@@ -121,7 +123,7 @@ function renderJob() {
   const j = S && S.job;
   busy = !!j;
   $("#sewBtn").classList.toggle("busy", busy);
-  ["#sewBtn", "#scanBtn", "#drawBtn", "#calBtn", "#scanCalBtn", "#checkBtn"].forEach((s) => ($(s).disabled = busy));
+  ["#sewBtn", "#scanBtn", "#drawBtn", "#calBtn", "#scanCalBtn", "#checkBtn", "#penBtn", "#releaseBtn"].forEach((s) => ($(s).disabled = busy));
   $$("#modeSwitch button, #scenes button, #sceneBtn, #boardSeg button").forEach((b) => (b.disabled = busy));
   const stages = j ? j.stages : ["photo", "seams", "plan", "draw", "check"];
   $("#stages").innerHTML = stages.map((s) => {
@@ -373,7 +375,40 @@ function renderMemory() {
   $("#memory").innerHTML = h;
 }
 
+function renderPen() {
+  const el = $("#penStatus");
+  if (S.pen === "released") { el.textContent = "目前:夾爪張開,沒有筆 → 先按「✋ 夾筆」"; el.className = "note warn"; return; }
+  if (S.pen === "gripped") {
+    el.textContent = "目前:筆夾好了" + (S.pen_stale ? " · 換過筆,要先重做校正" : "");
+    el.className = S.pen_stale ? "note warn" : "note";
+    return;
+  }
+  el.textContent = "目前:不確定有沒有筆 (還沒用過夾筆)";
+  el.className = "note";
+}
+
+function renderPenPrompt() {
+  const m = $("#penModal");
+  if (!prompt || prompt.kind !== "pen") { m.hidden = true; return; }
+  const i = prompt.info;
+  m.hidden = false;
+  $("#penTitle").textContent = i.title;
+  $("#penText").textContent = i.text || "";
+  $("#penCount").hidden = !i.count;
+  $("#penCount").textContent = i.count || "";
+  const box = $("#penBtns");
+  box.innerHTML = "";
+  (i.buttons || []).forEach(([action, label, cls]) => {
+    const b = document.createElement("button");
+    b.className = cls || "";
+    b.textContent = label;
+    b.onclick = () => answer(action);
+    box.appendChild(b);
+  });
+}
+
 function renderPrompt() {
+  renderPenPrompt();
   const m = $("#touchModal");
   if (!prompt || prompt.kind !== "touch") { m.hidden = true; return; }
   const i = prompt.info;
@@ -390,6 +425,21 @@ function renderPrompt() {
   }
   const shown = gap === undefined ? i.dz : gap;
   $("#gaugePen").style.bottom = `${40 + Math.max(-6, Math.min(30, shown)) * 2.5}px`;
+  // 提示圖 (掃描校正:要對準哪個角、手臂 +X / +Y 往哪):同一個對話框只載一次
+  const img = $("#tImg");
+  if (i.img) {
+    const src = `/api/img/${i.img}.jpg?p=${prompt.id}`;
+    if (img.dataset.src !== src) { img.src = src; img.dataset.src = src; }
+    img.hidden = false;
+  } else { img.hidden = true; }
+  // 走到限制:說明原因,還能放寬就出現「放寬」按鈕
+  const lim = i.limit;
+  $("#tLimit").hidden = !lim;
+  if (lim) {
+    $("#tLimitText").textContent = lim.text;
+    $("#tExtend").hidden = !lim.button;
+    $("#tExtend").textContent = lim.button || "";
+  }
 }
 
 async function answer(action, dz, dx, dy) {
@@ -418,6 +468,8 @@ function bind() {
   $$("#styleSeg button").forEach((b) => (b.onclick = () => api("/api/settings", { draw_style: b.dataset.v })));
   $$("#xyPad button").forEach((b) => (b.onclick = () => nudgeXY(+(b.dataset.dx || 0), +(b.dataset.dy || 0))));
   $("#checkBtn").onclick = () => run("check");
+  $("#penBtn").onclick = () => run("pen");
+  $("#releaseBtn").onclick = () => run("release");
   $("#stopBtn").onclick = async () => { await api("/api/stop", {}); setTimeout(() => { if (!busy) run("home"); }, 400); };
   $$("#modeSwitch button").forEach((b) => (b.onclick = () => {
     if (b.dataset.v === "real" && !confirm("切到實機:會連線 Modbus 手臂與 RealSense。確定?")) return;
@@ -431,6 +483,7 @@ function bind() {
   $$(".nudges button").forEach((b) => (b.onclick = () => answer("nudge", +b.dataset.dz)));
   $("#tOk").onclick = () => answer("ok");
   $("#tSkip").onclick = () => answer("skip");
+  $("#tExtend").onclick = () => answer("extend");
   $("#drawerBtn").onclick = () => ($("#drawer").hidden = false);
   $("#drawerClose").onclick = () => ($("#drawer").hidden = true);
   $("#forgetFb").onclick = () => api("/api/forget", { what: "feedback" });
@@ -439,9 +492,15 @@ function bind() {
   document.addEventListener("keydown", (e) => {
     if (e.key === "Escape") { $("#stopBtn").click(); return; }
     if (!prompt) return;
+    if (prompt.kind === "pen") {           // 夾筆:只有「夾緊」「知道了」可以按 Enter (張開一定要用滑鼠按,免得誤觸讓筆掉下來)
+      if (e.key === "Enter" && prompt.info.enter) { answer("ok"); e.preventDefault(); }
+      return;
+    }
     const big = e.shiftKey ? 1 : 0.2;
     if (e.key === "ArrowUp") { answer("nudge", big); e.preventDefault(); }
     if (e.key === "ArrowDown") { answer("nudge", -big); e.preventDefault(); }
+    if (e.key === "PageUp") { answer("nudge", 5); e.preventDefault(); }
+    if (e.key === "PageDown") { answer("nudge", -5); e.preventDefault(); }
     if (e.key === "Enter") { answer("ok"); e.preventDefault(); }
     if (prompt.info && prompt.info.xy) {
       const m = { a: [-1, 0], d: [1, 0], w: [0, 1], s: [0, -1] }[e.key.toLowerCase()];

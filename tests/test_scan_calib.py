@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 """掃描校正 (不畫記號) 在模擬的 ArUco 工作台上:tag 實際 51 mm (名目 50)、板子轉 1.2°,
 只碰一點 -> 換算要和真值差 < 1 mm,接著直接縫合。"""
+import os
 import threading
 import time
 
@@ -133,3 +134,43 @@ def test_scan_reuse_pen_offset(app):
     for p in ([50, 50], [300, 250], [150, 120]):
         assert np.linalg.norm(m1.to_robot(p) - m2.to_robot(p)) < 0.3
         assert abs(m1.z_paper(p) - m2.z_paper(p)) < 0.3
+
+
+def test_scan_touch_hint_and_start_from_last_offset(app):
+    """碰點對話框附提示圖 (紅圈 + 手臂 +X / +Y 箭頭);第一次從高一點開始,第二次用上次量到的筆尖偏移當起點。"""
+    from cubestitch import config
+    seen, stop = [], threading.Event()
+    q = app.subscribe()
+
+    def collect():                   # 邊跑邊收 (佇列有上限,跑完才讀會漏)
+        while not stop.is_set():
+            try:
+                m = q.get(timeout=0.1)
+            except Exception:   # noqa: BLE001
+                continue
+            if m["type"] == "prompt" and m["data"] and m["data"]["kind"] == "touch":
+                seen.append(m["data"]["info"])
+    th = threading.Thread(target=collect, daemon=True)
+    th.start()
+    try:
+        _run(app, "calibrate_scan")
+        assert not _errors(app), _errors(app)
+        assert "touch_target" in app.images
+        assert os.path.isfile(os.path.join(app.run_dir, "touch_target.jpg"))
+        assert any("第一次碰點" in l["msg"] for l in app.logs)
+        time.sleep(0.3)
+        assert seen and seen[0]["img"] == "touch_target"
+        assert seen[0]["dz"] == pytest.approx(25.0, abs=0.01)    # 第一次:預測上方 25 mm
+        e1 = np.asarray(config.memory()["calibration"]["pen_offset"])
+        n = len(app.logs)
+        seen.clear()
+        _run(app, "calibrate_scan")
+        assert not _errors(app), _errors(app)
+        assert any("起點用上次碰點量到的筆尖偏移" in l["msg"] for l in app.logs[n:])
+        time.sleep(0.3)
+        assert seen[0]["dz"] == pytest.approx(10.0, abs=0.01)
+        e2 = np.asarray(config.memory()["calibration"]["pen_offset"])
+        # xy 幾乎一樣;z 隨每次掃描的雜訊差幾 mm (接觸高度本來就以這次碰點為準),當起點夠用
+        assert np.abs(e2[:2] - e1[:2]).max() < 1.0 and abs(e2[2] - e1[2]) < 5.0
+    finally:
+        stop.set()

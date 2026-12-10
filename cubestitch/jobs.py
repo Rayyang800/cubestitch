@@ -31,6 +31,31 @@ STAGES = {
     "calibrate_scan": ["photo", "scan", "touch", "measure"],
     "home": ["home"],
     "check": ["check"],
+    "pen": ["home", "open", "close"],
+    "release": ["home", "open"],
+}
+NEED_PEN = ("calibrate", "calibrate_scan", "stitch", "draw")    # 這些工作要筆夾在夾爪上
+
+PEN_COUNTDOWN = 3       # 按「夾緊」後倒數幾秒才夾 (讓手離開夾爪)
+PEN_SLACK_MM = 8.0      # 換過筆、還沒重做校正:安全下限多放寬 (新夾的筆可能比校正時短;和人工下筆的 down_max 一樣)
+PEN_STEPS = {
+    "open": {"title": "要張開夾爪了",
+             "text": "夾爪上如果有筆,請先用手扶住:一張開筆就會掉下來。\n手臂停在 home,夾筆過程中不會再移動。",
+             "buttons": [["skip", "不用換筆", "ghost"], ["ok", "扶好了,張開", "primary"]]},
+    "insert": {"title": "把白板筆放進夾爪",
+               "text": "筆尖朝下、筆身垂直,筆尖要露出夾爪下方。\n扶好後按「夾緊」:倒數 {n} 秒才夾,倒數時手離開夾爪。",
+               "buttons": [["ok", "夾緊", "primary"]], "enter": True},
+    "done": {"title": "筆夾好了 ✓",
+             "text": "重新夾筆後,筆尖伸出的長度和位置都和校正時不一樣了。\n"
+                     "縫合前請先重做「叉叉校正」(護貝紙) 或「掃描校正」(ArUco 板子)。\n"
+                     "重做之前,下筆高度一律會請你確認第一條。",
+             "buttons": [["ok", "知道了", "primary"]], "enter": True},
+    "release": {"title": "要放開筆了",
+                "text": "請用手扶住筆:一放開筆就會掉下來。\n手臂停在 home,放開過程中不會再移動。",
+                "buttons": [["skip", "取消", "ghost"], ["ok", "扶好了,放開", "primary"]]},
+    "released": {"title": "筆可以拿走了 ✓",
+                 "text": "夾爪保持張開。\n下次要校正或縫合之前,先按「✋ 夾筆」把筆夾好。",
+                 "buttons": [["ok", "知道了", "primary"]], "enter": True},
 }
 
 
@@ -197,7 +222,7 @@ class App:
             return {"settings": config.settings(), "job": self.job, "prompt": self.prompt,
                     "logs": self.logs[-80:], "images": sorted(self.images), "result": self.result,
                     "view": self.view, "calibration": cal or dict(config.default_calibration()),
-                    "calibrated": bool(cal), "feedback": {"height_bias": mem.get("height_bias", [])[-5:],
+                    "calibrated": bool(cal), "pen_stale": config.pen_regripped(), "pen": config.pen_state(), "feedback": {"height_bias": mem.get("height_bias", [])[-5:],
                                                           "xy_offset": mem.get("xy_offset", [])[-5:]},
                     "sim": self.world is not None,
                     "scene": self.world.scene.get("name") if self.world is not None else None,
@@ -216,7 +241,8 @@ class App:
     def start(self, name, **kw):
         fn = {"stitch": self._job_stitch, "scan": self._job_scan, "draw": self._job_draw,
               "calibrate": self._job_calibrate, "calibrate_scan": self._job_calibrate_scan,
-              "home": self._job_home, "check": self._job_check}.get(name)
+              "home": self._job_home, "check": self._job_check, "pen": self._job_pen,
+              "release": self._job_release}.get(name)
         if fn is None:
             raise KeyError(name)
         with self.lock:
@@ -224,6 +250,8 @@ class App:
                 raise RuntimeError(f"「{self.job['name']}」還在進行")
             if name == "draw" and not self.result.get("plan"):
                 raise RuntimeError("還沒有規劃:先按「看一看」或直接「縫合」")
+            if name in NEED_PEN and config.pen_state() == "released":
+                raise RuntimeError("夾爪上沒有筆 (夾爪是張開的):先按「✋ 夾筆」")
             self.stop_ev.clear()
             self.z_fix_live = 0.0
             self.job = {"name": name, "stage": None, "stages": STAGES[name], "done": [], "progress": None,
@@ -243,6 +271,7 @@ class App:
         try:
             if not self.arm_connected():
                 self.arm.connect()
+            self._pen_slack()
             fn(ctx, **kw)
             ok = True
         except (Stopped, Aborted) as e:
@@ -289,6 +318,7 @@ class App:
     # ---- 個別工作 ----
     def _scan(self, ctx):
         s = ctx.settings
+        self._pen_warn(ctx)
         ctx.stage("photo")
         lift_home(ctx)
         snap = ctx.grab("scan")
@@ -305,7 +335,8 @@ class App:
         mem = config.memory()
         cal = mem.get("calibration") or config.default_calibration()
         if not mem.get("calibration"):
-            self.log("還沒做過叉叉校正:先用 Delta_Arm 匯入的換算 (誤差可能幾 mm)", "warn")
+            self.log("還沒做過叉叉校正:用的是 Delta_Arm 12-09 匯入的換算。紙被移動或轉過 (12-10 實機:轉了 180°) "
+                     "的話,實際畫的位置會整個偏掉,畫面上的筆尖也只是程式算出來的位置。先做叉叉校正", "warn")
         pl = make_plan(summ, cal, s, mem)
         if pl["strokes"]:
             z_lo = min(p[2] for st in pl["strokes"] for p in st["robot"])
@@ -470,6 +501,7 @@ class App:
 
     def _job_draw(self, ctx):
         pl = self.result["plan"]
+        self._pen_warn(ctx)
         self._draw(ctx, pl)
         self._check(ctx, pl)
 
@@ -479,6 +511,82 @@ class App:
     def _job_home(self, ctx):
         ctx.stage("home")
         lift_home(ctx)
+
+    # ---- 夾筆 ----
+    def _job_pen(self, ctx):
+        """夾筆 (流程照 PBL-path-planning 的換筆):回 home -> 先扶住舊筆 -> 張開 -> 放筆 -> 倒數 -> 夾緊。
+        張開前一定先問:夾著的筆一張開就會掉。倒數中按停止 = 不夾,夾爪保持張開 (手可能還在裡面)。"""
+        ctx.stage("home")
+        lift_home(ctx)
+        if self._pen_ask(ctx, "open", ("ok", "skip")) == "skip":
+            self.log("沒有張開夾爪,筆維持原樣")
+            return
+        ctx.stage("open")
+        self.arm.gripper(close=False)
+        config.mark_pen_released()          # 從這裡到夾緊之前,夾爪上都沒有夾住的筆 (中途停止也一樣)
+        self.log("夾爪張開了:把筆放進去")
+        try:
+            self._pen_ask(ctx, "insert", ("ok",))
+            for n in range(PEN_COUNTDOWN, 0, -1):
+                ctx.show("pen", {"title": "手離開夾爪", "count": n,
+                                 "text": f"{n} 秒後夾緊。要取消請按「停」(夾爪會保持張開)"})
+                t_end = time.monotonic() + 1.0
+                while time.monotonic() < t_end:
+                    if ctx.stopped():
+                        raise Stopped("使用者停止")
+                    time.sleep(0.05)
+            ctx.close_prompt()
+            ctx.stage("close")
+            self.arm.gripper(close=True)
+        except (Stopped, Aborted):
+            ctx.close_prompt()
+            self.log("夾爪還張開著,筆沒有夾住:要夾的話再按一次「夾筆」", "warn")
+            raise
+        config.mark_pen_regripped()
+        self._pen_slack()
+        self.log("筆夾好了。換過筆要重做校正 (叉叉校正 / 掃描校正):之前的接觸高度和筆尖位置不能再用", "warn")
+        self._pen_ask(ctx, "done", ("ok",))
+
+    def _job_release(self, ctx):
+        """收尾:回 home -> 扶住筆 -> 放開。夾爪保持張開;之後要校正或縫合會擋住,要先「夾筆」。"""
+        ctx.stage("home")
+        lift_home(ctx)
+        if self._pen_ask(ctx, "release", ("ok", "skip")) == "skip":
+            self.log("沒有放開,筆還夾著")
+            return
+        ctx.stage("open")
+        self.arm.gripper(close=False)
+        config.mark_pen_released()
+        self.log("筆放開了,夾爪保持張開。下次要畫之前先按「夾筆」")
+        self._pen_ask(ctx, "released", ("ok",))
+
+    def _pen_ask(self, ctx, step, allowed):
+        info = dict(PEN_STEPS[step])
+        info["text"] = info["text"].format(n=PEN_COUNTDOWN)
+        while True:
+            a = ctx.ask("pen", info).get("action")
+            if a in allowed:
+                return a
+            if a == "abort":
+                raise Aborted("使用者中止")
+
+    def _pen_slack(self):
+        """換過筆、還沒重做校正:筆可能比校正時短,人工下筆時要能比記憶的紙面再低一點,不然會被安全下限擋住。"""
+        if self.arm is None or self.arm.limits is None or not config.pen_regripped():
+            return
+        cal = config.memory().get("calibration") or config.default_calibration()
+        z = float(cal["z_touch"]) - 1.5 - PEN_SLACK_MM
+        if self.arm.limits.z_min is None or z < self.arm.limits.z_min:
+            self.arm.limits.z_min = z
+
+    def _pen_warn(self, ctx):
+        """縫合 / 照計畫畫之前:換過筆還沒重做校正 -> 提醒,而且「相信深度」改成「第一條確認」。"""
+        if not config.pen_regripped():
+            return
+        self.log("換過筆、還沒重做校正:筆尖位置和下筆高度可能差好幾 mm,建議先做校正", "warn")
+        if ctx.settings.get("touch") == "auto":
+            ctx.settings["touch"] = "first"
+            self.log("這次下筆高度改成「第一條確認」(換過筆不能完全相信記憶的高度)", "warn")
 
     def _job_calibrate_scan(self, ctx):
         from . import calib_scan
@@ -571,6 +679,14 @@ class Ctx:
         finally:
             if not keep:
                 self.close_prompt()
+
+    def show(self, kind, info):
+        """只顯示提示、不等回答 (例如倒數)。之後用 close_prompt() 或下一個 ask() 換掉。"""
+        with self.app.lock:
+            self._pid += 1
+            p = {"id": self._pid, "kind": kind, "info": info}
+            self.app.prompt = p
+        self.app.publish("prompt", p)
 
     def close_prompt(self):
         with self.app.lock:

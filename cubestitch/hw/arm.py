@@ -4,12 +4,15 @@
 
 暫存器 (Delta_Arm 專案實機驗證過的):
   0x00F0 x12  讀 TCP 位姿 (int32 x 6,低位字在前,x0.001 mm / 度)
-  0x031F      到位旗標 1 = 閒置 / 已到位
+  0x031F      到位旗標 1 = 閒置 / 已到位;2 = 忙碌或警報 (之前的指令卡住)
   0x0330 x12  寫目標位姿     0x0324 速度 (%)     0x0300 指令 301 = MovP、302 = MovL、0 = 停止
-  0x02FE      DO 位元遮罩 (DO7 = 64 夾爪開、DO8 = 128 夾爪夾)
+  0x02FE      DO 位元遮罩:夾爪 GRIP_OPEN / GRIP_CLOSE (實機 12-10:DO8 = 128 張開、DO7 = 64 夾緊)
 
 安全規則 (沿用 X 的做法):
+  - 送出前旗標不是 1 也照送 (12-10 實機:清除警報後旗標可能一直停在 2,教導器沒有警報、手臂可以動),
+    有沒有動交給下面兩項檢查
   - 旗標競態:送出後先等「旗標變忙碌或位置開始變」,2 秒內沒有 = 手臂沒接受指令 (CommandIgnored)
+  - 移動中位置 STALL_S 秒都沒變、旗標也不回 1 = 停住了 (警報 / 沒接受指令),不等到逾時
   - 到位後核對位置 (差 > 1 mm 視為被拒)
   - 等待中 poll() 回傳 True = 使用者按停止:寫 0x0300 = 0,丟 Stopped (呼叫端負責抬筆回 home)
   - 速度上限 50 %;工作範圍與最低高度由 Limits 檢查,超出就不送
@@ -21,6 +24,14 @@ import time
 
 MOVP, MOVL = 301, 302
 MAX_SPEED = 50
+# 夾爪 DO (0x02FE 位元遮罩)。12-10 實機測過:DO8 (128) = 張開、DO7 (64) = 夾緊,
+# 和 PBL-path-planning gripper.py 註解寫的相反 (氣管 / 線接法不同)。之後換線只要改這兩個數字。
+GRIP_OPEN, GRIP_CLOSE = 128, 64
+GRIP_NAMES = {GRIP_OPEN: "open", GRIP_CLOSE: "close", 0: "off"}
+READY_WAIT_S = 1.5   # 送指令前等旗標回 1 的時間 (等不到也照送)
+STALL_S = 15.0       # 移動中位置這麼久沒變 = 停住了
+CLEAR_ALARM = ("先看教導器:有警報就清除;沒有警報就確認是遠端 / 自動模式、伺服 ON。"
+               "必要時用教導器把手臂移回工作台中間上方,再按「停 · 抬筆回家」")
 
 
 class ArmError(RuntimeError):
@@ -168,12 +179,25 @@ class ModbusArm(_Base):
             self._event("cmd_stop")
 
     def gripper(self, close):
-        self._write(0x02FE, 128 if close else 64)
+        self.refresh()          # 夾筆時會等人放筆好幾十秒,手臂閒置 ~20 秒就斷線:先重連再寫
+        self._write(0x02FE, GRIP_CLOSE if close else GRIP_OPEN)
         self._event("cmd_gripper", state="close" if close else "open")
         time.sleep(0.8)
 
+    def gripper_state(self):
+        """讀 DO 0x02FE:"open" / "close" / "off" (全關) / 其他數值。"""
+        v = self._read(0x02FE, 1)[0]
+        return GRIP_NAMES.get(v, str(v))
+
     def _move(self, pose, speed, linear, poll, timeout, start_timeout=2.0, arrive_tol=1.0):
         self.refresh()
+        # 旗標不是 1 就等一下;等不到也照送 (清除警報後旗標可能一直是 2,但手臂可以動)
+        t_ready = time.monotonic()
+        while (f := self.flag()) != 1 and time.monotonic() - t_ready < READY_WAIT_S:
+            time.sleep(0.05)
+        pre = f
+        if pre != 1:
+            self._event("flag_not_ready", flag=pre)
         start = self.pose()
         regs = []
         for v in pose:
@@ -182,6 +206,7 @@ class ModbusArm(_Base):
         self._write(0x0330, regs)
         self._write(0x0300, MOVL if linear else MOVP)
         t0, last_trace = time.monotonic(), 0.0
+        moved_p, moved_t = start, t0
 
         def check_stop():
             if poll is not None and poll():
@@ -190,11 +215,14 @@ class ModbusArm(_Base):
 
         try:
             if max(abs(a - b) for a, b in zip(start[:3], pose[:3])) > arrive_tol:
+                # 送出前旗標是 1:旗標變了或位置開始變 = 接受了。送出前就不是 1:只能看位置開始變
+                limit = start_timeout if pre == 1 else 2 * start_timeout
                 while True:
                     f, p = self.flag(), self.pose()
-                    if f != 1 or max(abs(a - b) for a, b in zip(p[:3], start[:3])) > 0.3:
+                    moved = max(abs(a - b) for a, b in zip(p[:3], start[:3])) > 0.3
+                    if moved or (pre == 1 and f != 1):
                         break
-                    if time.monotonic() - t0 > start_timeout:
+                    if time.monotonic() - t0 > limit:
                         raise CommandIgnored("手臂沒有執行移動指令 (旗標沒變、位置沒動):請看教導器模式 / 伺服 / 警報,"
                                              "或目標超出可達範圍")
                     check_stop()
@@ -207,19 +235,27 @@ class ModbusArm(_Base):
                 now = time.monotonic()
                 if now - last_trace > 0.08:
                     last_trace = now
-                    self._event("tcp_trace", pose=self.pose(), flag=f)
+                    p = self.pose()
+                    self._event("tcp_trace", pose=p, flag=f)
+                    if max(abs(a - b) for a, b in zip(p[:3], moved_p[:3])) > 0.2:
+                        moved_p, moved_t = p, now
+                    elif f != 1 and now - moved_t > STALL_S:
+                        raise ArmError(f"手臂停在 {[round(v, 1) for v in p[:3]]} {STALL_S:.0f} 秒沒動 (旗標 {f}),"
+                                       f"目標 {[round(v, 1) for v in pose[:3]]}:多半是教導器警報 (目標到不了?)。"
+                                       + CLEAR_ALARM)
                 if f == 1:
                     break
                 if now - t0 > timeout:
-                    raise ArmError(f"{timeout:.0f} 秒內沒有到位 (旗標 {f}),請看教導器警報")
+                    raise ArmError(f"{timeout:.0f} 秒內沒有到位 (旗標 {f})。{CLEAR_ALARM}")
                 time.sleep(0.02)
         except KeyboardInterrupt:
             self.stop()
             raise Stopped("Ctrl+C")
         end = self.pose()
         if max(abs(a - b) for a, b in zip(end[:3], pose[:3])) > arrive_tol:
-            raise CommandIgnored(f"顯示到位但位置 {[round(v, 1) for v in end[:3]]} 和目標 "
-                                 f"{[round(v, 1) for v in pose[:3]]} 不同 (被拒或中途停止)")
+            raise CommandIgnored(f"手臂停在半路 {[round(v, 1) for v in end[:3]]},目標 "
+                                 f"{[round(v, 1) for v in pose[:3]]}:多半是目標到不了 (伸太遠 / 奇異點),"
+                                 "控制器停下並警報。" + CLEAR_ALARM)
         return end
 
 
@@ -232,7 +268,7 @@ class SimArm(_Base):
         self.time_scale = time_scale
         self.trace = []                 # [(x, y, z)] 每 0.5 mm 一點
         self.connected = True
-        self.do = 128
+        self.do = GRIP_CLOSE
         self.lock = threading.RLock()
         self.on_sample = None           # callable(xyz) 每個軌跡點 (給碰撞檢查)
         self._last_trace = 0.0
@@ -259,8 +295,11 @@ class SimArm(_Base):
         self._event("cmd_stop")
 
     def gripper(self, close):
-        self.do = 128 if close else 64
+        self.do = GRIP_CLOSE if close else GRIP_OPEN
         self._event("cmd_gripper", state="close" if close else "open")
+
+    def gripper_state(self):
+        return GRIP_NAMES.get(self.do, str(self.do))
 
     def _move(self, pose, speed, linear, poll, timeout):
         a = list(self.p)

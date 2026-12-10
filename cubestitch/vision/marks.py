@@ -55,9 +55,23 @@ def _center_two_lines(P, w, dirs, iters=4):
     return p1 + t[0] * d1
 
 
+SAME_VIEW_PX = 3.0      # 之後的照片 tag 被蓋住時:其他 tag 和之前的照片差這麼多以內 = 相機沒動
+
+
+def same_view(pf_b, pf_a, tol_px=SAME_VIEW_PX):
+    """pf_b 偵測成功、pf_a 只看到部分 tag:看到的 tag (至少 2 個) 角點都和之前差 tol_px 以內 -> 回傳差的最大值,
+    否則 None。手臂回同一個 home 拍的照片,相機位置一樣,紙面位置可以沿用之前的照片。"""
+    common = [i for i in pf_a.found if i in pf_b.found]
+    if not pf_b.ok or len(common) < 2:
+        return None
+    d = max(float(np.abs(np.asarray(pf_a.found[i]) - np.asarray(pf_b.found[i])).max()) for i in common)
+    return d if d <= tol_px else None
+
+
 def find_marks(before, after, predicted, K=None, layout=None, radius=14.0, dirs=None, h=0.0, ppm=6.0,
-               min_area_mm2=3.0):
+               min_area_mm2=3.0, on_note=None):
     """predicted: 預測的記號中心 (紙面 mm) 清單;dirs: 兩個筆畫方向 (紙面單位向量;None = 只用重心)。
+    之後的照片有 tag 被蓋住 (例如記號畫到 tag 上) 但相機沒動:沿用之前照片的紙面位置,on_note(訊息) 說明。
     回傳 [{"ok", "paper_mm", "area_mm2", "method", "pred_err_mm"}]。"""
     kw = {"K": K} if K is not None else {}
     if layout:
@@ -66,7 +80,12 @@ def find_marks(before, after, predicted, K=None, layout=None, radius=14.0, dirs=
     if not pf_b.detect(before):
         raise RuntimeError("之前的照片:" + pf_b.describe())
     if not pf_a.detect(after):
-        raise RuntimeError("之後的照片:" + pf_a.describe())
+        d = same_view(pf_b, pf_a)
+        if d is None:
+            raise RuntimeError("之後的照片:" + pf_a.describe())
+        if on_note:
+            on_note(f"之後的照片 tag {pf_a.missing} 被蓋住;其他 tag 位置和之前一樣 (差 {d:.1f} px),沿用之前照片的紙面位置")
+        pf_a = pf_b
     out = []
     for q in predicted:
         q = np.asarray(q, float)

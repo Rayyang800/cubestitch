@@ -211,6 +211,50 @@ def _e_guess(M, f_home):
     return tip - (M @ ((R @ Q + tc) * k) + np.asarray(f_home, float))
 
 
+def _prev_pen_offset():
+    """最近一次掃描校正碰點量到的筆尖偏移 (目前的校正優先,再找歷史)。換過筆也差不到幾 mm,當起點比 Delta_Arm 的估計準很多。"""
+    m = config.memory()
+    for c in [m.get("calibration")] + list(reversed(m.get("calib_history") or [])):
+        if c and c.get("method") == "scan" and c.get("pen_offset"):
+            return np.asarray(c["pen_offset"], float)
+    return None
+
+
+def _target_image(snap, first, R, k, j):
+    """碰點提示圖:home 照片上圈出筆尖要去的 tag 角,畫出手臂 +X / +Y 在畫面上的方向 (= 網頁 X / Y 微調鈕)。
+    R:相機 -> 手臂的旋轉 (fit_scan),所以手臂方向 e 在相機座標是 R.T @ e。"""
+    import cv2
+    img = snap.color.copy()
+    K = K_from(snap.K)
+
+    def pix(X):
+        q = K @ np.asarray(X, float)
+        return q[:2] / q[2]
+
+    # 網頁對話框裡大約縮成 1/2.5,線和字要粗一點才看得清楚
+    for i, t in first.items():
+        pts = np.round(t["px"]).astype(np.int32)
+        cv2.polylines(img, [pts], True, (0, 220, 255) if i == k else (90, 200, 90), 7 if i == k else 3)
+        c = t["px"].mean(0)
+        cv2.putText(img, f"ID {i}", (int(c[0]) - 40, int(c[1]) + 12), cv2.FONT_HERSHEY_SIMPLEX, 1.3, (0, 0, 0), 9)
+        cv2.putText(img, f"ID {i}", (int(c[0]) - 40, int(c[1]) + 12), cv2.FONT_HERSHEY_SIMPLEX, 1.3, (255, 255, 255), 3)
+    p = first[k]["px"][j]
+    X = first[k]["X"][j]
+    for axis, name, col in ((0, "+X", (40, 40, 255)), (1, "+Y", (255, 140, 30))):
+        e = np.zeros(3)
+        e[axis] = 1.0
+        q = pix(X + 110.0 * (R.T @ e))                     # 往手臂 +X / +Y 走 110 mm 在畫面上的位置
+        cv2.arrowedLine(img, tuple(np.int32(p)), tuple(np.int32(q)), col, 7, tipLength=0.22)
+        o = tuple(np.int32(q + (q - p) * 0.18 + [-22, 14]))
+        cv2.putText(img, name, o, cv2.FONT_HERSHEY_SIMPLEX, 1.8, (255, 255, 255), 10)
+        cv2.putText(img, name, o, cv2.FONT_HERSHEY_SIMPLEX, 1.8, col, 4)
+    c = tuple(np.int32(np.round(p)))
+    cv2.circle(img, c, 38, (255, 255, 255), 11)
+    cv2.circle(img, c, 38, (0, 0, 255), 6)
+    cv2.drawMarker(img, c, (0, 0, 255), cv2.MARKER_CROSS, 100, 3)
+    return img
+
+
 def _outer_corner(Y, k):
     cen = np.vstack(list(Y.values()))[:, :2].mean(0)
     c = Y[k]
@@ -291,25 +335,44 @@ def run(ctx):
 
     # ---- 2. 人校正一點 ----
     ctx.stage("touch")
-    k = 1 if 1 in fit["Y"] else sorted(fit["Y"])[0]
+    ids = sorted(fit["Y"])
+    seen = [i for i in ids if i in first]                  # home 照片看得到的 tag 才畫得出提示圖
+    k = 1 if 1 in seen else (seen[0] if seen else ids[0])
     j, Ystar = _outer_corner(fit["Y"], k)
-    e0 = _e_guess(M, home[:3])
+    e_prev = _prev_pen_offset()
+    e0 = e_prev if e_prev is not None else _e_guess(M, home[:3])
     prev = (config.memory().get("calibration") or {})
-    if s.get("scan_reuse_pen") and prev.get("method") == "scan" and prev.get("pen_offset"):
+    if s.get("scan_reuse_pen") and config.pen_regripped():
+        ctx.log("換過筆:不沿用上次的筆尖偏移,這次要碰點")
+    elif s.get("scan_reuse_pen") and prev.get("method") == "scan" and prev.get("pen_offset"):
         e = np.asarray(prev["pen_offset"], float)
         ctx.log(f"沿用上次的筆尖偏移 e = ({e[0]:.2f}, {e[1]:.2f}, {e[2]:.2f}),不碰點 (筆或相機動過就要關掉這個選項)")
         return _finish(ctx, snap, fit, lay, obs, res, rms, d_scale, tilt, e, e0, Ystar + e, k, j, reused=True)
     target = Ystar + e0
     ctx.log(f"碰點:ArUco {k} 的外角;預測法蘭位置 ({target[0]:.1f}, {target[1]:.1f}, {target[2]:.1f})")
+    if e_prev is not None:
+        approach = 10.0
+        ctx.log("起點用上次碰點量到的筆尖偏移 (換過筆可能差幾 mm)")
+    else:                            # 第一次:只有 Delta_Arm 的相機 / 筆資料,可能差好幾公分 -> 從高一點開始
+        approach = 25.0
+        ctx.log("第一次碰點:位置是用 Delta_Arm 的資料估的,可能差好幾公分。先在空中對準圖上的紅圈,再往下", "warn")
+    img = None
+    if k in first:
+        img = "touch_target"
+        ti = _target_image(snap, first, fit["R"], k, j)
+        ctx.image(img, ti)
+        if getattr(ctx.app, "run_dir", None):
+            from .snapshot import imwrite
+            imwrite(os.path.join(ctx.app.run_dir, "touch_target.jpg"), ti)
     z_up = target[2] + 40.0
     arm.limits.z_min = min(arm.limits.z_min if arm.limits.z_min is not None else 1e9, target[2] - 22.0)
     arm.move([target[0], target[1], min(z_up, home[2])] + rot, speed=s["speed_travel"], linear=False, poll=ctx.stopped)
     aim = None                       # 模擬:學到的角點順序 = 標記影像 TL TR BR BL = 模擬版面的順序
     if ctx.world is not None and getattr(ctx.world, "board_layout", None):
         aim = lambda: ctx.world.board_point_robot(k, j)    # noqa: E731
-    dx, dy, dz = touch(ctx, list(target) + rot, f"把筆尖對準 ArUco {k} 的外角 (黑框尖角),往下到剛好碰到",
-                       allow_skip=False, xy=True, approach=10.0, sim_aim=aim,
-                       down_max=20.0)
+    dx, dy, dz = touch(ctx, list(target) + rot, f"把筆尖對準 ArUco {k} 的外角 (圖上紅圈),往下到剛好碰到",
+                       allow_skip=False, xy=True, approach=approach, sim_aim=aim,
+                       down_max=20.0, img=img)
     f_touch = np.asarray(arm.pose()[:3], float)
     e = f_touch - Ystar
     ctx.log(f"碰點修正 ({dx:+.2f}, {dy:+.2f}, {dz:+.2f}) mm → 筆尖偏移 e = ({e[0]:.2f}, {e[1]:.2f}, {e[2]:.2f})")

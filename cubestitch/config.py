@@ -132,8 +132,43 @@ def set_calibration(cal):
         m["calibration"] = cal
         # 新校正 -> 舊的高度 / 偏移回饋都不適用了
         m["height_bias"], m["xy_offset"] = [], []
+        # 這個工作台已經用現在夾的筆重做校正了
+        m["pen_stale"] = [b for b in (m.get("pen_stale") or []) if b != settings().get("board", "sheet")]
         save_memory(m)
         return cal
+
+
+# ---------------------------------------------------------------- 夾筆
+BOARDS = ("sheet", "aruco")
+
+
+def mark_pen_regripped():
+    """重新夾筆:筆尖伸出多長、偏哪邊都和校正時不同了 -> 兩種工作台的校正都要重做。"""
+    with _lock:
+        m = memory()
+        m["pen"] = "gripped"
+        m["pen_stale"] = list(BOARDS)
+        m["pen_gripped_at"] = time.strftime("%Y-%m-%dT%H:%M:%S")
+        save_memory(m)
+
+
+def mark_pen_released():
+    """夾爪張開了 (放開筆 / 夾筆到一半):夾爪上沒有夾住的筆,校正和縫合都不能做。"""
+    with _lock:
+        m = memory()
+        m["pen"] = "released"
+        m["pen_released_at"] = time.strftime("%Y-%m-%dT%H:%M:%S")
+        save_memory(m)
+
+
+def pen_state():
+    """"gripped" (夾好了) / "released" (張開,沒有筆) / None (還沒用過夾筆功能,不知道)。"""
+    return memory().get("pen")
+
+
+def pen_regripped():
+    """目前工作台的校正是在最近一次夾筆之前做的 (還沒用現在這支筆重做)。"""
+    return settings().get("board", "sheet") in (memory().get("pen_stale") or [])
 
 
 def add_feedback(kind, rec):
