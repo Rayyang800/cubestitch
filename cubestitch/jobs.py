@@ -146,6 +146,7 @@ class App:
                 self.world = None
                 self.arm = ModbusArm(s["robot_ip"], int(s["robot_port"]))
                 self.cam = RealSenseCamera()
+                self.cam.note = lambda m: self.log(m, "warn")
             self.arm.limits = Limits(z_min=float(cal["z_touch"]) - 1.5, z_max=float(s["home"][2]) + 5.0)
             self.arm.log = self._arm_event
             self.result, self.view, self.images, self.pf, self.before = {}, {}, {}, None, None
@@ -330,7 +331,8 @@ class App:
         if s.get("look_close", True) and det["groups"]:
             summ = self._look_close(ctx, det, summ)
         self.log(f"找到 {len(det['groups'])} 個頂面平台、{len(det['seams'])} 條接縫、{len(det['steps'])} 條高低差邊 "
-                 f"({time.time() - t0:.1f} s)。方塊邊長估計 {det['cube_mm']:.0f} mm")
+                 f"({time.time() - t0:.1f} s)。"
+                 + (f"方塊邊長估計 {det['cube_mm']:.0f} mm" if det.get("cube_mm") else "沒看到方塊"))
         ctx.stage("plan")
         mem = config.memory()
         cal = mem.get("calibration") or config.default_calibration()

@@ -118,6 +118,8 @@ def preset(name, seed=0):
         cs = [cube(cx - 40, cy, "blue"), cube(cx - 40 + g, cy, "orange", size=30, h=30),
               cube(cx - 40 + g, cy, "red", z0=30), cube(cx - 40 + 2 * g, cy, "green"),
               cube(cx - 40, cy + g, "yellow", pattern="letter:B")]
+    elif name == "empty":            # 桌上沒有方塊 (12-10 實機:看一看當掉過)
+        cs = []
     elif name == "random":
         cs = random_scene(rng)
     else:

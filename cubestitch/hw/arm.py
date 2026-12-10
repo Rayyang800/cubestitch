@@ -150,14 +150,28 @@ class ModbusArm(_Base):
                 time.sleep(0.05 * (i + 1))
             raise ArmError(f"讀 0x{addr:04X} 失敗: {last}")
 
-    def _write(self, addr, value):
+    def _write(self, addr, value, tries=3):
+        """寫暫存器;沒回應就重連再寫 (12-10 實機:夾爪寫入偶爾 No response received)。
+        同一個值重寫沒有副作用 (移動指令重送 = 同一個目標)。"""
         with self.lock:
-            if isinstance(value, list):
-                r = self.client.write_registers(addr, value, self.unit)
-            else:
-                r = self.client.write_register(addr, value, self.unit)
-            if r.isError():
-                raise ArmError(f"寫 0x{addr:04X} 失敗: {r}")
+            last = None
+            for i in range(tries):
+                try:
+                    if isinstance(value, list):
+                        r = self.client.write_registers(addr, value, self.unit)
+                    else:
+                        r = self.client.write_register(addr, value, self.unit)
+                    if not r.isError():
+                        return
+                    last = r
+                except Exception as e:      # noqa: BLE001
+                    last = e
+                try:
+                    self.refresh()
+                except ArmError:
+                    pass
+                time.sleep(0.1 * (i + 1))
+            raise ArmError(f"寫 0x{addr:04X} 失敗 (試了 {tries} 次): {last}")
 
     # ---- 狀態 ----
     def pose(self):

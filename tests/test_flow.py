@@ -102,3 +102,19 @@ def test_stop_lifts_and_homes(app):
         time.sleep(0.05)
     home = config.settings()["home"]
     assert np.allclose(app.arm.pose()[:3], home[:3], atol=1.0)
+
+
+
+def test_scan_empty_table(tmp_path, monkeypatch):
+    """12-10 實機:桌上沒有方塊時「看一看」在紀錄那行 TypeError (方塊邊長是 None)。"""
+    import time
+    monkeypatch.setattr("cubestitch.config.DATA", str(tmp_path))
+    monkeypatch.setattr("cubestitch.config.RUNS", str(tmp_path / "runs"))
+    from cubestitch import config, jobs
+    config.update_settings({"mode": "sim", "sim_time_scale": 0.0, "touch": "auto", "sim_scene": "empty"})
+    a = jobs.App()
+    a.start("scan")
+    while a.job:
+        time.sleep(0.05)
+    assert not [l["msg"] for l in a.logs if l["level"] == "error"]
+    assert any("沒看到方塊" in l["msg"] for l in a.logs)

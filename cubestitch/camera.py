@@ -24,6 +24,7 @@ class RealSenseCamera:
         self.align = None
         self.K = None
         self.scale_mm = 1.0
+        self.note = None          # callable(訊息):斷線重連時通知 (網頁紀錄)
 
     def open(self):
         if self.pipe is not None:
@@ -76,9 +77,70 @@ class RealSenseCamera:
             self.pipe.stop()
             self.pipe = None
 
+    GRAB_TRIES = 3
+
+    def _drop(self):
+        """丟掉壞掉的連線 (stop 失敗也不管),下次 open() 重新連。"""
+        p, self.pipe = self.pipe, None
+        if p is not None:
+            try:
+                p.stop()
+            except Exception:      # noqa: BLE001
+                pass
+
+    def _wait_device(self, timeout=15.0):
+        """等相機重新出現在 USB 上。"""
+        import pyrealsense2 as rs
+        t0 = time.monotonic()
+        while time.monotonic() - t0 < timeout:
+            if len(rs.context().query_devices()) > 0:
+                return True
+            time.sleep(0.5)
+        return False
+
+    def _hardware_reset(self):
+        import pyrealsense2 as rs
+        try:
+            for d in rs.context().query_devices():
+                d.hardware_reset()
+            time.sleep(3.0)                   # 重置後要重新列舉
+        except Exception:      # noqa: BLE001
+            pass
+
+    def _say(self, msg):
+        print("[camera] " + msg)
+        if self.note:
+            try:
+                self.note(msg)
+            except Exception:      # noqa: BLE001
+                pass
+
     def grab(self, n_depth=15):
-        """彩色取最後一張,深度取 n_depth 張的中位數 (0 = 無效)。"""
-        self.open()
+        """彩色取最後一張,深度取 n_depth 張的中位數 (0 = 無效)。
+        USB 斷線 (12-10 實機:Device disconnected,之後 wait_for_frames cannot be called before start())
+        -> 丟掉連線、等相機重新出現、重新連線再拍;最後一次先硬體重置相機。GRAB_TRIES 次都不行才報錯。"""
+        last = None
+        for i in range(self.GRAB_TRIES):
+            try:
+                self.open()
+                snap = self._grab(n_depth)
+                if i:
+                    self._say("相機重新連線成功")
+                return snap
+            except RuntimeError as e:
+                last = e
+                self._drop()
+                if i == self.GRAB_TRIES - 1:
+                    break
+                self._say(f"相機拍照失敗 ({e}),重新連線 {i + 1}/{self.GRAB_TRIES - 1}")
+                if i == self.GRAB_TRIES - 2:
+                    self._hardware_reset()
+                self._wait_device()
+                time.sleep(1.0)
+        raise RuntimeError(f"RealSense 斷線,重新連線也失敗:{last}。檢查 USB 線 (手臂移動時有沒有被拉扯、接頭鬆了)、"
+                           "換一個 USB 3 孔或拔掉重插,再按一次")
+
+    def _grab(self, n_depth):
         import pyrealsense2 as rs
         color, stack, acc = None, [], []
         for _ in range(n_depth):

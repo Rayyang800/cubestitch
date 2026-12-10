@@ -63,6 +63,9 @@ python -m cubestitch --real     # 實機
 實機前請先確認 (詳見 [docs/實機檢查表.md](docs/實機檢查表.md)):
 `python tools/check_env.py --camera --arm` (只讀,不動手臂)、速度設定、筆夾好、急停在手邊。
 
+2026-12-10 第一次上實機遇到的問題 (USB、夾爪反向、手臂伸直警報、紙轉 180° 等),以及為什麼模擬沒抓到:
+[docs/實機才發現的問題.md](docs/實機才發現的問題.md)。
+
 ## 資料夾
 
 | 路徑 | 內容 |
@@ -82,7 +85,7 @@ python -m cubestitch --real     # 實機
 ## 測試與驗證
 
 ```powershell
-python -m pytest                                   # 29 個測試,約 3 分鐘
+python -m pytest                                   # 63 個測試,約 4 分鐘
 python -m cubestitch.sim.evaluate --random 30      # 接縫偵測準確度 (numpy 渲染)
 python -m cubestitch.sim.evaluate --snapshots data\isaac --blur   # Isaac 渲染的照片
 python tools/depth_stability.py --all <Delta_Arm>\DRV-Modbus
